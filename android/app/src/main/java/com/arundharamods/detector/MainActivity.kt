@@ -45,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -304,6 +305,7 @@ fun ArundharaModsApp() {
                 // Clover-inspired Dot-Matrix Device Specification Card
                 DeviceSpecCard(
                     colors = colors,
+                    githubRepo = githubRepo,
                     customBitmap = customPhoto,
                     onPickPhoto = { photoPicker.launch("image/*") }
                 )
@@ -528,6 +530,15 @@ fun ArundharaModsApp() {
                         Switch(checked = showPhiOverlay, onCheckedChange = { showPhiOverlay = it })
                     }
 
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = colors.text,
+                        unfocusedTextColor = colors.text,
+                        focusedLabelColor = colors.seed2,
+                        unfocusedLabelColor = colors.muted,
+                        focusedBorderColor = colors.seed,
+                        unfocusedBorderColor = colors.border,
+                        cursorColor = colors.seed2
+                    )
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = {
@@ -536,6 +547,7 @@ fun ArundharaModsApp() {
                         },
                         label = { Text("Phase 3 Attestation Server (optional HTTPS)") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -565,6 +577,7 @@ fun ArundharaModsApp() {
                             },
                             label = { Text("owner/repo") },
                             singleLine = true,
+                            colors = fieldColors,
                             modifier = Modifier.fillMaxWidth()
                         )
                         val statusText = when (val u = updateState) {
@@ -682,6 +695,42 @@ fun ArundharaModsApp() {
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(colors.seed.copy(alpha = 0.14f))
+                                .border(1.dp, colors.seed.copy(alpha = 0.35f), CircleShape)
+                                .clickable {
+                                    val code = android.os.Build.DEVICE.orEmpty()
+                                    val model = android.os.Build.MODEL.orEmpty()
+                                    val brand = android.os.Build.BRAND.orEmpty()
+                                    val os = android.os.Build.VERSION.RELEASE.orEmpty()
+                                    val patch = android.os.Build.VERSION.SECURITY_PATCH.orEmpty()
+                                    val title = Uri.encode("Add device: $brand $model ($code)")
+                                    val body = Uri.encode(
+                                        "### Device Submission\n" +
+                                            "- **Codename:** `$code`\n" +
+                                            "- **Brand / Model:** `$brand` / `$model`\n" +
+                                            "- **Hardware:** `${android.os.Build.HARDWARE}`\n" +
+                                            "- **Android / Patch:** `Android $os` / `$patch`\n\n" +
+                                            "Attach an official or CC-licensed `<codename>.png` photo if available."
+                                    )
+                                    val url = "${UpdateChecker.repoWebUrl(githubRepo)}/issues/new?title=$title&body=$body"
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Submit This Device to GitHub (No Token Needed)",
+                                color = colors.text,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

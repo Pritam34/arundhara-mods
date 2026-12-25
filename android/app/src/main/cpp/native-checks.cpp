@@ -302,7 +302,11 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
     std::string build_user = get_prop("ro.build.user");
     std::string build_host = get_prop("ro.build.host");
     std::string proc_low = to_lower(proc_ver);
+    bool official_builder_gki = (uname_rel.find("-ab") != std::string::npos) &&
+                               (proc_low.find("zerokernel") == std::string::npos) &&
+                               (proc_low.find("susfs") == std::string::npos);
     bool official_builder =
+        official_builder_gki ||
         proc_low.find("abfarm") != std::string::npos ||
         proc_low.find("android-build") != std::string::npos ||
         proc_low.find("miui") != std::string::npos ||
@@ -335,6 +339,7 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
         << "\ncustom_rom_props=" << rh.str()
         << "\nbuild_user=" << build_user
         << "\nbuild_host=" << build_host
+        << "\nmarket_name=" << get_prop("ro.product.marketname")
         << "\nverified_boot_state=" << get_prop("ro.boot.verifiedbootstate")
         << "\nflash_locked=" << get_prop("ro.boot.flash.locked")
         << "\nvbmeta_state=" << get_prop("ro.boot.vbmeta.device_state")

@@ -65,28 +65,64 @@ import kotlin.math.sqrt
 @Composable
 fun DeviceSpecCard(
     colors: AppColors,
+    githubRepo: String,
     customBitmap: Bitmap?,
     onPickPhoto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val modelLabel = remember {
-        val m = Build.MODEL.orEmpty().trim()
-        val mk = Build.MANUFACTURER.orEmpty().trim()
-        if (m.startsWith(mk, ignoreCase = true) || mk.isBlank()) m else "$mk $m"
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val dm = context.resources.displayMetrics
+    val displayRatio = (minOf(dm.widthPixels, dm.heightPixels).toFloat() / max(1, maxOf(dm.widthPixels, dm.heightPixels)).toFloat()).coerceIn(0.45f, 0.62f)
+
+    var remoteAsset by remember(githubRepo) { mutableStateOf(com.arundharamods.detector.checks.RemoteDeviceAsset()) }
+    LaunchedEffect(githubRepo) {
+        remoteAsset = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.arundharamods.detector.checks.DeviceCatalog.load(context, githubRepo)
+        }
     }
-    val codeSoc = remember {
-        val soc = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != "unknown") {
+
+    val modelLabel = remember(remoteAsset.entry) {
+        remoteAsset.entry?.name?.takeIf { it.isNotBlank() } ?: run {
+            val market = if (com.arundharamods.detector.checks.NativeBridge.isLoaded) {
+                com.arundharamods.detector.checks.NativeBridge.parseKv(
+                    com.arundharamods.detector.checks.NativeBridge.probeKernelAndProps()
+                )["market_name"].orEmpty().trim()
+            } else ""
+            if (market.isNotBlank()) market else {
+                val m = Build.MODEL.orEmpty().trim()
+                val mk = Build.MANUFACTURER.orEmpty().trim()
+                if (m.startsWith(mk, ignoreCase = true) || mk.isBlank()) m else "$mk $m"
+            }
+        }
+    }
+    val codeSoc = remember(remoteAsset.entry) {
+        val rawSoc = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != "unknown") {
             Build.SOC_MODEL
         } else {
             Build.HARDWARE.orEmpty()
         }
-        "${Build.DEVICE} · $soc"
+        val friendlySoc = remoteAsset.entry?.socName ?: rawSoc
+        val disp = remoteAsset.entry?.displaySummary?.let { " · $it" }.orEmpty()
+        "${Build.DEVICE} · $friendlySoc$disp"
     }
     val osBadge = remember { "A${Build.VERSION.RELEASE.substringBefore('.')}" }
     val patchLabel = remember { Build.VERSION.SECURITY_PATCH.ifBlank { "SDK ${Build.VERSION.SDK_INT}" } }
 
-    val sourceBmp = remember(customBitmap, colors.seed, colors.seed2, colors.plate) {
-        customBitmap ?: buildProceduralPhoneBitmap(modelLabel, Build.DEVICE.orEmpty(), colors)
+    // Real physical aspect from GitHub/TechAPI (widthMm / heightMm), else real DisplayMetrics ratio
+    val fallbackAspect = remember(remoteAsset.entry, displayRatio) {
+        val w = remoteAsset.entry?.widthMm
+        val h = remoteAsset.entry?.heightMm
+        if (w != null && h != null && h > 0f) (w / h).coerceIn(0.45f, 0.62f) else displayRatio
+    }
+
+    val sourceBmp = remember(customBitmap, remoteAsset.bitmap, remoteAsset.entry, fallbackAspect, colors.seed, colors.seed2, colors.plate) {
+        customBitmap ?: remoteAsset.bitmap ?: buildProceduralPhoneBitmap(
+            modelLabel,
+            Build.DEVICE.orEmpty(),
+            fallbackAspect,
+            remoteAsset.entry?.rearCameras ?: 2,
+            colors
+        )
     }
     val dotBmp = remember(sourceBmp, colors.plate, colors.dot) {
         buildHalftoneBitmap(sourceBmp, colors.plate.toArgb(), colors.dot.toArgb())
@@ -306,137 +342,95 @@ private fun SmallPillButton(
     }
 }
 
-private fun buildProceduralPhoneBitmap(model: String, deviceCode: String, colors: AppColors): Bitmap {
+private fun buildProceduralPhoneBitmap(
+    model: String,
+    deviceCode: String,
+    physicalAspect: Float,
+    rearCameras: Int,
+    colors: AppColors
+): Bitmap {
     val dev = "$model $deviceCode".lowercase()
     val isNothing = dev.contains("nothing") || dev.contains("pacman")
     val w = if (isNothing) 340 else 288
-    val h = if (isNothing) 224 else 512
+    // Compute height dynamically from real physical widthMm/heightMm or DisplayMetrics ratio
+    val h = if (isNothing) 224 else (w / physicalAspect.coerceIn(0.45f, 0.65f)).toInt().coerceIn(440, 620)
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = AndroidCanvas(bmp)
     c.drawColor(colors.plate.toArgb())
 
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    if (isNothing) {
-        // Exact dual front/back Nothing Phone silhouette from index.html
-        val front = RectF(18f, 18f, 152f, h - 18f)
-        p.shader = LinearGradient(18f, 18f, 152f, h - 18f, intArrayOf(0xFFFF5734.toInt(), 0xFFFF2E79.toInt(), 0xFF3B0F1A.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        c.drawRoundRect(front, 24f, 24f, p)
-        p.shader = null
-        p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = 0xFFFFEAF0.toInt()
-        c.drawRoundRect(front, 24f, 24f, p)
-        p.style = Paint.Style.FILL; p.color = 0xFF0A0407.toInt(); c.drawCircle(85f, 36f, 6f, p)
-        p.color = 0xEBFFFFFF.toInt(); c.drawRoundRect(RectF(44f, 82f, 126f, 92f), 5f, 5f, p)
-        p.color = 0xA6FFFFFF.toInt(); c.drawRoundRect(RectF(58f, 102f, 112f, 108f), 3f, 3f, p)
-
-        val back = RectF(188f, 18f, 322f, h - 18f)
-        p.shader = LinearGradient(188f, 18f, 322f, h - 18f, intArrayOf(0xFF2A1821.toInt(), 0xFF12080E.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawRoundRect(back, 24f, 24f, p); p.shader = null
-        p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = 0xFFFFEAF0.toInt()
-        c.drawRoundRect(back, 24f, 24f, p)
-        p.strokeWidth = 7f; p.strokeCap = Paint.Cap.ROUND; p.color = 0xFFFFF7FA.toInt()
-        val ring = RectF(219f, 40f, 291f, 112f)
-        c.drawArc(ring, 202f, 136f, false, p)
-        c.drawArc(ring, 25f, 50f, false, p)
-        c.drawArc(ring, 104f, 50f, false, p)
-        p.style = Paint.Style.FILL; p.color = 0xFF12080D.toInt(); c.drawRoundRect(RectF(224f, 62f, 286f, 90f), 14f, 14f, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = 0xFFF3CAD7.toInt(); c.drawRoundRect(RectF(224f, 62f, 286f, 90f), 14f, 14f, p)
-        p.style = Paint.Style.FILL
-        p.color = 0xFF070305.toInt(); c.drawCircle(242f, 76f, 9f, p); c.drawCircle(268f, 76f, 9f, p)
-        p.color = 0xFFFF5734.toInt(); c.drawCircle(242f, 76f, 3f, p)
-        p.color = 0xFFFF2E79.toInt(); c.drawCircle(268f, 76f, 3f, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 3f; p.color = 0x73FFDCE8.toInt()
-        c.drawRoundRect(RectF(212f, 132f, 298f, 188f), 12f, 12f, p)
-        return bmp
-    }
-
-    // 2x resolution of the exact index.html onyx/vertical phone silhouette (144x256 -> 288x512)
     val s = 2f
     val outer = RectF(10f * s, 10f * s, w - 10f * s, h - 10f * s)
     val inner = RectF(12f * s, 12f * s, w - 12f * s, h - 12f * s)
-    p.shader = LinearGradient(
-        outer.left, outer.top, outer.right, outer.bottom,
-        intArrayOf(0xFFFFD4E2.toInt(), 0xFF8C6A77.toInt(), 0xFF2B1820.toInt()),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-    )
-    c.drawRoundRect(outer, 26f * s, 26f * s, p)
+
+    // Clean flat matte-satin unstriped back — NO fake diagonal stripes!
+    val isOnyx = dev.contains("onyx") || dev.contains("25053pc47") || dev.contains("poco f7")
+    val isXaga = dev.contains("xaga") || dev.contains("k50i") || dev.contains("22041216") || dev.contains("x4 gt")
+    val isRodin = dev.contains("rodin") || dev.contains("poco x7 pro")
+
+    val (topCol, botCol, rimCol, ringCol) = when {
+        isXaga -> listOf(0xFF3E526E.toInt(), 0xFF1A2436.toInt(), 0xFFB8CDE6.toInt(), 0xFF93C5FD.toInt())
+        isOnyx -> listOf(0xFF3F1625.toInt(), 0xFF1A070F.toInt(), 0xFFFFCCD9.toInt(), 0xFFFF2E79.toInt())
+        isRodin -> listOf(0xFFEAB308.toInt(), 0xFFCA8A04.toInt(), 0xFFFEF08A.toInt(), 0xFFA1A1AA.toInt())
+        else -> listOf(0xFF353842.toInt(), 0xFF17191F.toInt(), 0xFFC7CBD4.toInt(), 0xFFE5E7EB.toInt())
+    }
+
+    p.shader = LinearGradient(inner.left, inner.top, inner.right, inner.bottom, intArrayOf(topCol, botCol), null, Shader.TileMode.CLAMP)
+    c.drawRoundRect(outer, 24f * s, 24f * s, p)
     p.shader = null
+
     p.style = Paint.Style.STROKE
-    p.strokeWidth = 4f * s
-    p.color = 0xFFFFF5F8.toInt()
-    c.drawRoundRect(outer, 26f * s, 26f * s, p)
+    p.strokeWidth = 2.8f * s
+    p.color = rimCol
+    c.drawRoundRect(RectF(11f * s, 11f * s, w - 11f * s, h - 11f * s), 23f * s, 23f * s, p)
 
-    // Clipped glossy two-tone diagonal back matching index.html onyx EXACTLY
-    c.save()
-    val clipPath = android.graphics.Path().apply {
-        addRoundRect(inner, 24f * s, 24f * s, android.graphics.Path.Direction.CW)
+    // Clean adaptive camera island driven by real camera count (TechAPI) / model
+    val lensCount = when {
+        isXaga -> 3
+        isOnyx || isRodin -> 2
+        else -> rearCameras.coerceIn(1, 3)
     }
-    c.clipPath(clipPath)
 
-    p.style = Paint.Style.FILL
-    if (dev.contains("rodin") || dev.contains("poco x7 pro")) {
-        p.shader = LinearGradient(inner.left, inner.top, inner.right, inner.bottom, intArrayOf(0xFFFACC15.toInt(), 0xFFEAB308.toInt(), 0xFFCA8A04.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        c.drawRect(inner, p)
-        p.shader = null
-        p.color = 0xFF18181B.toInt()
-        c.drawRect(w - 62f * s, inner.top, inner.right, inner.bottom, p)
+    val camRect = if (lensCount >= 3) {
+        RectF(22f * s, 22f * s, 72f * s, 108f * s)
+    } else if (lensCount == 2) {
+        RectF(24f * s, 24f * s, 64f * s, 102f * s)
     } else {
-        val topHalf = android.graphics.Path().apply {
-            moveTo(10f * s, 10f * s)
-            lineTo(w - 10f * s, 10f * s)
-            lineTo(w - 10f * s, 74f * s)
-            lineTo(10f * s, h - 46f * s)
-            close()
-        }
-        p.shader = LinearGradient(10f * s, 10f * s, w - 10f * s, 120f * s, intArrayOf(0xFF2A1019.toInt(), 0xFF4A1B2B.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawPath(topHalf, p)
-
-        val botHalf = android.graphics.Path().apply {
-            moveTo(w - 10f * s, 82f * s)
-            lineTo(10f * s, h - 38f * s)
-            lineTo(10f * s, h - 10f * s)
-            lineTo(w - 10f * s, h - 10f * s)
-            close()
-        }
-        p.shader = LinearGradient(10f * s, 100f * s, w - 10f * s, h - 10f * s, intArrayOf(0xFFFFE3EC.toInt(), 0xFFE8A2B9.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawPath(botHalf, p)
-        p.shader = null
+        RectF(24f * s, 24f * s, 64f * s, 64f * s)
     }
-    c.restore()
-
-    // Inner pastel metallic bezel rim
-    p.style = Paint.Style.STROKE
-    p.strokeWidth = 3f * s
-    p.color = 0xFFFFCCD9.toInt()
-    c.drawRoundRect(RectF(11f * s, 11f * s, w - 11f * s, h - 11f * s), 25f * s, 25f * s, p)
-
-    // Exact onyx vertical camera island
-    val cam = RectF(26f * s, 26f * s, 66f * s, 110f * s)
     p.style = Paint.Style.FILL
-    p.color = 0xFF18060C.toInt()
-    c.drawRoundRect(cam, 20f * s, 20f * s, p)
+    p.color = 0xFF0E1016.toInt()
+    c.drawRoundRect(camRect, if (lensCount == 2) 20f * s else 14f * s, if (lensCount == 2) 20f * s else 14f * s, p)
     p.style = Paint.Style.STROKE
-    p.strokeWidth = 2.5f * s
-    p.color = 0xFFFF5734.toInt()
-    c.drawRoundRect(cam, 20f * s, 20f * s, p)
+    p.strokeWidth = 2f * s
+    p.color = rimCol
+    p.alpha = 180
+    c.drawRoundRect(camRect, if (lensCount == 2) 20f * s else 14f * s, if (lensCount == 2) 20f * s else 14f * s, p)
+    p.alpha = 255
 
-    // Dual crisp obsidian lenses + hot magenta rings + glossy glint
-    for (cy in listOf(48f * s, 88f * s)) {
-        p.style = Paint.Style.FILL
-        p.color = 0xFF070204.toInt()
-        c.drawCircle(46f * s, cy, 13f * s, p)
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = 2f * s
-        p.color = 0xFFFF2E79.toInt()
-        c.drawCircle(46f * s, cy, 13f * s, p)
-        p.style = Paint.Style.FILL
-        p.color = 0xFFFFB3C7.toInt()
-        c.drawCircle(43f * s, cy - 3f * s, 2.8f * s, p)
+    fun drawLens(cx: Float, cy: Float, r: Float) {
+        p.style = Paint.Style.FILL; p.color = 0xFF05070B.toInt(); c.drawCircle(cx, cy, r, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.8f * s; p.color = ringCol; c.drawCircle(cx, cy, r, p)
+        p.style = Paint.Style.FILL; p.color = 0xCCBFE0FF.toInt(); c.drawCircle(cx - r * 0.28f, cy - r * 0.28f, r * 0.2f, p)
     }
-    // Warm LED flash
-    p.color = 0xFFFDE68A.toInt()
-    c.drawCircle(82f * s, 68f * s, 4.5f * s, p)
+
+    when (lensCount) {
+        3 -> {
+            drawLens(40f * s, 44f * s, 12.5f * s)
+            drawLens(40f * s, 84f * s, 12.5f * s)
+            drawLens(60f * s, 64f * s, 7f * s)
+            p.color = 0xFFFEF3C7.toInt(); c.drawCircle(60f * s, 42f * s, 3.6f * s, p)
+        }
+        2 -> {
+            drawLens(44f * s, 44f * s, 12.5f * s)
+            drawLens(44f * s, 82f * s, 12.5f * s)
+            p.color = 0xFFFEF3C7.toInt(); c.drawCircle(78f * s, 63f * s, 4f * s, p)
+        }
+        else -> {
+            drawLens(44f * s, 44f * s, 12.5f * s)
+            p.color = 0xFFFEF3C7.toInt(); c.drawCircle(78f * s, 44f * s, 4f * s, p)
+        }
+    }
     return bmp
 }
 
