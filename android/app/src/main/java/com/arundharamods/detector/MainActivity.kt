@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,6 +89,8 @@ import com.arundharamods.detector.checks.BearMood
 import com.arundharamods.detector.checks.CheckItem
 import com.arundharamods.detector.checks.CheckStatus
 import com.arundharamods.detector.checks.DesignStyle
+import com.arundharamods.detector.checks.LogStore
+import com.arundharamods.detector.checks.LogSummary
 import com.arundharamods.detector.checks.PalettePreset
 import com.arundharamods.detector.checks.Phase1Checker
 import com.arundharamods.detector.checks.Phase2Checker
@@ -99,6 +102,7 @@ import com.arundharamods.detector.checks.UpdateState
 import com.arundharamods.detector.ui.AppColors
 import com.arundharamods.detector.ui.BearDuoPeek
 import com.arundharamods.detector.ui.DeviceSpecCard
+import com.arundharamods.detector.ui.DiagnosticLogsCard
 import com.arundharamods.detector.ui.PhiTokens
 import com.arundharamods.detector.ui.rememberAppColors
 import kotlinx.coroutines.Dispatchers
@@ -131,8 +135,76 @@ fun ArundharaModsApp() {
     val prefs = remember { context.getSharedPreferences("arundhara_prefs", Context.MODE_PRIVATE) }
     var serverUrl by remember { mutableStateOf(prefs.getString("server_url", "").orEmpty()) }
     var githubRepo by remember { mutableStateOf(prefs.getString("github_repo", UpdateChecker.DEFAULT_REPO).orEmpty().ifBlank { UpdateChecker.DEFAULT_REPO }) }
+    var logServerUrl by remember { mutableStateOf(prefs.getString("log_server_url", "").orEmpty()) }
+    var autoUploadLogs by remember { mutableStateOf(prefs.getBoolean("auto_upload_logs", false)) }
+    var logCount by remember { mutableIntStateOf(LogStore.count(context)) }
+    var prunedCount by remember { mutableIntStateOf(LogStore.prunedCount(context)) }
+    var logSummaries by remember { mutableStateOf<List<LogSummary>>(LogStore.listSummaries(context)) }
+    var logUploadStatus by remember { mutableStateOf<String?>(null) }
+    var logUploadError by remember { mutableStateOf(false) }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var showUpdatePopup by remember { mutableStateOf(false) }
+
+    fun refreshLogs() {
+        logCount = LogStore.count(context)
+        prunedCount = LogStore.prunedCount(context)
+        logSummaries = LogStore.listSummaries(context)
+    }
+
+    fun uploadLatestLog() {
+        val target = logServerUrl.trim()
+        if (target.isBlank()) {
+            logUploadError = true
+            logUploadStatus = "Enter an HTTPS log server URL first."
+            return
+        }
+        logUploadError = false
+        logUploadStatus = "Uploading latest log…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { LogStore.uploadLatestToServer(context, target) }
+            res.onSuccess { msg ->
+                logUploadError = false
+                logUploadStatus = msg
+            }.onFailure { err ->
+                logUploadError = true
+                logUploadStatus = err.message ?: "Upload failed"
+            }
+        }
+    }
+
+    val saveLogsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val txt = LogStore.exportAllText(context)
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(txt.toByteArray(Charsets.UTF_8))
+                        } ?: error("Cannot open destination file")
+                    }.isSuccess
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) "Saved $logCount active log(s)" else "Failed to save logs",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun shareLogs() {
+        val text = LogStore.exportAllText(context)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Arundhara Mods Diagnostic Logs (${android.os.Build.DEVICE})")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(send, "Share Active Logs"))
+        }
+    }
 
     fun checkUpdates(showDialogOnAvailable: Boolean) {
         if (updateState is UpdateState.Checking) return
@@ -199,6 +271,14 @@ fun ArundharaModsApp() {
             }
             results[n] = res
             states[n] = PhaseState.DONE
+            val snapshot = results.toMap()
+            withContext(Dispatchers.IO) {
+                LogStore.recordScan(context, n, snapshot)
+            }
+            refreshLogs()
+            if (autoUploadLogs && logServerUrl.isNotBlank()) {
+                uploadLatestLog()
+            }
         }
     }
 
@@ -230,6 +310,9 @@ fun ArundharaModsApp() {
         ) {
             val isTablet = maxWidth >= 680.dp
             val scrollState = rememberScrollState()
+            LaunchedEffect(activePhase) {
+                scrollState.animateScrollTo(0)
+            }
 
             Column(
                 modifier = Modifier
@@ -310,12 +393,19 @@ fun ArundharaModsApp() {
                     onPickPhoto = { photoPicker.launch("image/*") }
                 )
 
-                // Sequential Phase Stepper (1 -> 2 -> 3)
+                // Sequential Phase Stepper (1 -> 2 -> 3) — clickable step-by-step
                 PhaseStepper(
                     colors = colors,
                     activePhase = activePhase,
                     states = states,
-                    results = results
+                    results = results,
+                    onSelectPhase = { target ->
+                        val unlocked = target == 1 || states[target - 1] == PhaseState.DONE || results.containsKey(target)
+                        if (unlocked && target != activePhase) {
+                            expandedSummary = null
+                            activePhase = target
+                        }
+                    }
                 )
 
                 // Phase Content (Single-column Phone / Dual-pane Tablet)
@@ -323,15 +413,39 @@ fun ArundharaModsApp() {
                     val st = states[activePhase] ?: PhaseState.IDLE
                     val res = results[activePhase]
                     val completedSoFar = (1..activePhase).mapNotNull { results[it] }
+                    val goNext: (() -> Unit)? = when {
+                        st == PhaseState.DONE && activePhase == 1 -> ({
+                            expandedSummary = null
+                            activePhase = 2
+                            if (!results.containsKey(2)) states[2] = PhaseState.IDLE
+                        })
+                        st == PhaseState.DONE && activePhase == 2 -> ({
+                            expandedSummary = null
+                            activePhase = 3
+                            if (!results.containsKey(3)) states[3] = PhaseState.IDLE
+                        })
+                        else -> null
+                    }
+                    val nextLabel = when {
+                        st == PhaseState.DONE && activePhase == 1 ->
+                            if (res?.clean == true) "CONTINUE TO PHASE 2 →" else "RUN PHASE 2 ANYWAY →"
+                        st == PhaseState.DONE && activePhase == 2 ->
+                            if (res?.clean == true) "ENABLE PHASE 3 (SERVER) →" else "RUN PHASE 3 ANYWAY →"
+                        else -> null
+                    }
                     PhaseHeroCard(
                         phase = activePhase,
                         state = st,
                         result = res,
                         completedResults = completedSoFar,
                         colors = colors,
+                        nextPhaseLabel = nextLabel,
+                        nextPhaseClean = res?.clean ?: true,
+                        onNextPhase = goNext,
                         onPrimaryAction = {
                             if (activePhase == 3 && st == PhaseState.DONE) resetAll() else runPhase(activePhase)
-                        }
+                        },
+                        onRerunAction = if (activePhase == 3 && st == PhaseState.DONE) ({ runPhase(3) }) else null
                     )
                 }
 
@@ -735,6 +849,37 @@ fun ArundharaModsApp() {
                         }
                     }
 
+                    // Diagnostic Logs (Very bottom of Settings — Rolling FIFO 30 + Save/Share + Optional HTTPS Server)
+                    DiagnosticLogsCard(
+                        colors = colors,
+                        fieldColors = fieldColors,
+                        logCount = logCount,
+                        prunedCount = prunedCount,
+                        summaries = logSummaries,
+                        fullLogTextProvider = { LogStore.exportAllText(context) },
+                        logServerUrl = logServerUrl,
+                        autoUploadLogs = autoUploadLogs,
+                        uploadStatus = logUploadStatus,
+                        uploadError = logUploadError,
+                        onLogServerUrlChange = {
+                            logServerUrl = it
+                            prefs.edit().putString("log_server_url", it).apply()
+                        },
+                        onAutoUploadChange = {
+                            autoUploadLogs = it
+                            prefs.edit().putBoolean("auto_upload_logs", it).apply()
+                        },
+                        onSaveTxt = { saveLogsLauncher.launch(LogStore.suggestedFileName()) },
+                        onShare = { shareLogs() },
+                        onUploadLatest = { uploadLatestLog() },
+                        onClear = {
+                            LogStore.clear(context)
+                            refreshLogs()
+                            logUploadError = false
+                            logUploadStatus = "Local queue cleared."
+                        }
+                    )
+
                     Spacer(Modifier.height(PhiTokens.s3))
                 }
             }
@@ -770,7 +915,8 @@ private fun PhaseStepper(
     colors: AppColors,
     activePhase: Int,
     states: Map<Int, PhaseState>,
-    results: Map<Int, PhaseResult>
+    results: Map<Int, PhaseResult>,
+    onSelectPhase: (Int) -> Unit
 ) {
     val shape = CircleShape
     Row(
@@ -779,7 +925,7 @@ private fun PhaseStepper(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.border, shape)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -788,27 +934,48 @@ private fun PhaseStepper(
             val st = states[n] ?: PhaseState.IDLE
             val res = results[n]
             val active = activePhase == n
+            val unlocked = n == 1 || states[n - 1] == PhaseState.DONE || results.containsKey(n)
+            val readyNext = !active && n == activePhase + 1 && states[activePhase] == PhaseState.DONE
             val bg = when {
                 st == PhaseState.DONE && res != null -> if (res.clean) colors.pass else colors.err
                 active -> colors.seed
+                readyNext -> colors.seed.copy(alpha = 0.20f)
                 else -> Color.Transparent
             }
             val fg = when {
                 st == PhaseState.DONE && res != null -> if (res.clean) colors.passOnSolid else Color.White
                 active -> Color.White
+                readyNext -> colors.seed2
                 else -> colors.muted
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (readyNext) colors.seed.copy(alpha = 0.14f) else Color.Transparent)
+                    .border(
+                        width = if (readyNext || active) 1.dp else 0.dp,
+                        color = if (readyNext) colors.seed else if (active) colors.seed.copy(alpha = 0.55f) else Color.Transparent,
+                        shape = CircleShape
+                    )
+                    .clickable(enabled = unlocked) { onSelectPhase(n) }
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
                         .clip(CircleShape)
                         .background(bg)
-                        .border(1.dp, if (bg == Color.Transparent) colors.border else Color.Transparent, CircleShape),
+                        .border(
+                            1.dp,
+                            if (bg == Color.Transparent) colors.border else if (readyNext) colors.seed else Color.Transparent,
+                            CircleShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (st == PhaseState.DONE && res != null) (if (res.clean) "✓" else "!") else "$n",
+                        text = if (st == PhaseState.DONE && res != null) (if (res.clean) "✓" else "!") else if (readyNext) "→" else "$n",
                         color = fg,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Black
@@ -816,19 +983,20 @@ private fun PhaseStepper(
                 }
                 Text(
                     text = label,
-                    color = if (active || st == PhaseState.DONE) colors.text else colors.muted,
-                    fontSize = 11.5.sp,
+                    color = if (active || st == PhaseState.DONE || readyNext) colors.text else colors.muted,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
             if (idx < 2) {
-                val lineCol = if (states[n] == PhaseState.DONE && res != null) {
-                    if (res.clean) colors.pass else colors.err
-                } else colors.border
+                val lineCol = when {
+                    states[n] == PhaseState.DONE && res != null -> if (res.clean) colors.pass else colors.seed
+                    else -> colors.border
+                }
                 Box(
                     Modifier
                         .weight(1f)
-                        .padding(horizontal = 6.dp)
+                        .padding(horizontal = 4.dp)
                         .height(2.dp)
                         .clip(CircleShape)
                         .background(lineCol)
@@ -845,7 +1013,11 @@ private fun PhaseHeroCard(
     result: PhaseResult?,
     completedResults: List<PhaseResult>,
     colors: AppColors,
-    onPrimaryAction: () -> Unit
+    nextPhaseLabel: String? = null,
+    nextPhaseClean: Boolean = true,
+    onNextPhase: (() -> Unit)? = null,
+    onPrimaryAction: () -> Unit,
+    onRerunAction: (() -> Unit)? = null
 ) {
     val unifiedScore = if (state == PhaseState.DONE && completedResults.isNotEmpty()) {
         completedResults.minOf { it.score }
@@ -923,10 +1095,12 @@ private fun PhaseHeroCard(
     }
     val sub = when (phase) {
         1 -> if (state == PhaseState.DONE) {
-            if (unifiedClean) "No basic root or HMA leaks detected." else "Stopped early at Phase 1 to skip deep/server checks."
+            if (unifiedClean) "No basic root or HMA leaks detected. Ready for Phase 2 deep checks."
+            else "Issues flagged in Phase 1. Continue to Phase 2 below or tap 2 DEEP above to inspect kernel & native checks."
         } else "Fast local verification for root managers, app-list hiders, and package consistency — no server call."
         2 -> if (state == PhaseState.DONE) {
-            if (unifiedClean) "All local native & kernel checks look clean." else "Combined score reflects findings across Phases 1–2."
+            if (unifiedClean) "All local native & kernel checks look clean. Ready for Phase 3 attestation."
+            else "Combined score reflects Phases 1–2. Continue to Phase 3 above for KeyStore attestation."
         } else "Direct ARM64 syscalls, isolatedProcess mountinfo, maps, LSPosed, SuSFS & vbmeta hash."
         else -> if (state == PhaseState.DONE) {
             when {
@@ -1065,6 +1239,33 @@ private fun PhaseHeroCard(
                     lineHeight = 18.sp
                 )
 
+                // Prominent above-the-fold Next Phase CTA right inside the Hero Card
+                if (state == PhaseState.DONE && onNextPhase != null && nextPhaseLabel != null) {
+                    val nextBrush = if (nextPhaseClean) {
+                        Brush.verticalGradient(listOf(colors.passHi, colors.pass))
+                    } else {
+                        Brush.verticalGradient(listOf(colors.seed2, colors.seed))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .clip(CircleShape)
+                            .background(nextBrush)
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                            .clickable(onClick = onNextPhase),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = nextPhaseLabel,
+                            color = if (nextPhaseClean) colors.passOnSolid else Color(0xFFFFF7FA),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+
                 val btnText = when {
                     state == PhaseState.SCANNING -> "RUNNING PHASE $phase…"
                     state == PhaseState.DONE && phase == 3 -> "Start New Scan (Phase 1)"
@@ -1073,19 +1274,19 @@ private fun PhaseHeroCard(
                     phase == 2 -> "RUN PHASE 2 CHECKS →"
                     else -> "RUN SERVER CHECK →"
                 }
-                val isPrimary = state != PhaseState.DONE
+                val isPrimary = state != PhaseState.DONE || (phase == 3 && onNextPhase == null)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isPrimary) 54.dp else 46.dp)
+                        .height(if (isPrimary) 54.dp else 44.dp)
                         .clip(CircleShape)
                         .background(
                             if (isPrimary) Brush.verticalGradient(listOf(colors.seed2, colors.seed))
-                            else Brush.verticalGradient(listOf(colors.seed.copy(alpha = 0.16f), colors.seed.copy(alpha = 0.16f)))
+                            else Brush.verticalGradient(listOf(colors.seed.copy(alpha = 0.14f), colors.seed.copy(alpha = 0.14f)))
                         )
                         .border(
                             1.dp,
-                            if (isPrimary) Color.White.copy(alpha = 0.28f) else colors.seed.copy(alpha = 0.35f),
+                            if (isPrimary) Color.White.copy(alpha = 0.28f) else colors.seed.copy(alpha = 0.32f),
                             CircleShape
                         )
                         .clickable(enabled = state != PhaseState.SCANNING, onClick = onPrimaryAction),
@@ -1098,6 +1299,26 @@ private fun PhaseHeroCard(
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.5.sp
                     )
+                }
+
+                if (onRerunAction != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(colors.seed.copy(alpha = 0.12f))
+                            .border(1.dp, colors.seed.copy(alpha = 0.28f), CircleShape)
+                            .clickable(onClick = onRerunAction),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Re-run Phase 3",
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1324,42 +1545,45 @@ private fun NextPhasePrompt(
     colors: AppColors,
     onProceed: () -> Unit
 ) {
-    if (clean) {
-        val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
-        Column(
+    val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, if (clean) colors.pass.copy(alpha = 0.35f) else colors.seed.copy(alpha = 0.40f), shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = if (clean) title.uppercase() else "CONTINUE TO NEXT STEP",
+            color = colors.text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            text = if (clean) body else "Even with earlier flags, you can proceed to the next phase to inspect deeper signals.",
+            color = colors.muted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.border, shape)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(title.uppercase(), color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-            Text(body, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(colors.seed2, colors.seed)))
-                    .clickable(onClick = onProceed),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(cta.uppercase(), color = Color(0xFFFFF7FA), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-            }
-        }
-    } else {
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                .height(48.dp)
+                .clip(CircleShape)
+                .background(
+                    if (clean) Brush.verticalGradient(listOf(colors.passHi, colors.pass))
+                    else Brush.verticalGradient(listOf(colors.seed2, colors.seed))
+                )
+                .clickable(onClick = onProceed),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = overrideText,
-                color = colors.muted,
-                fontSize = 12.sp,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable(onClick = onProceed).padding(6.dp)
+                text = (if (clean) cta else overrideText).uppercase(),
+                color = if (clean) colors.passOnSolid else Color(0xFFFFF7FA),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold
             )
         }
     }
