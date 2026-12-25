@@ -1,0 +1,34 @@
+{
+  "onyx": {
+    "brand": "POCO",
+    "name": "POCO F7",
+    "soc": "SM8735",
+    "widthMm": 77.9,
+    "heightMm": 163.1,
+    "image": "device-images/onyx.png"
+  },
+  "xagain": {
+    "brand": "Redmi",
+    "name": "Redmi K50i",
+    "soc": "MT6895Z/TCZA",
+    "widthMm": 74.3,
+    "heightMm": 163.6,
+    "image": "device-images/xagain.png"
+  },
+  "rodin": {
+    "brand": "POCO",
+    "name": "POCO X7 Pro",
+    "soc": "MT6899",
+    "widthMm": 75.2,
+    "heightMm": 160.8,
+    "image": "device-images/rodin.png"
+  },
+  "pacman": {
+    "brand": "Nothing",
+    "name": "Nothing Phone (2a)",
+    "soc": "MT6886",
+    "widthMm": 76.3,
+    "heightMm": 161.7,
+    "image": "device-images/pacman.png"
+  }
+}
