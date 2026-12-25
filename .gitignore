@@ -1,0 +1,9 @@
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.gradle/
+local.properties
+build/
+.cxx/
+*.apk

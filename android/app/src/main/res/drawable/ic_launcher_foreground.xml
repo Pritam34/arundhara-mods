@@ -1,0 +1,73 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:translateX="12.53"
+        android:translateY="10.91"
+        android:scaleX="0.162"
+        android:scaleY="0.162">
+
+        <!-- Panda (left) ears & head -->
+        <path android:fillColor="#4B1724" android:pathData="M130,116a24,24 0,1 0,48 0a24,24 0,1 0,-48 0z" />
+        <path android:fillColor="#4B1724" android:pathData="M210,116a24,24 0,1 0,48 0a24,24 0,1 0,-48 0z" />
+        <path android:fillColor="#FBE8EE" android:pathData="M135,176a60,52 0,1 0,120 0a60,52 0,1 0,-120 0z" />
+        <path android:fillColor="#FF6A92" android:fillAlpha="0.62" android:pathData="M154.5,178a11.5,6.5 0,1 0,23 0a11.5,6.5 0,1 0,-23 0z" />
+        <path android:fillColor="#FF6A92" android:fillAlpha="0.62" android:pathData="M210.5,178a11.5,6.5 0,1 0,23 0a11.5,6.5 0,1 0,-23 0z" />
+        <path android:fillColor="#290912" android:pathData="M171,166a6,6 0,1 0,12 0a6,6 0,1 0,-12 0z" />
+        <path android:fillColor="#290912" android:pathData="M205,166a6,6 0,1 0,12 0a6,6 0,1 0,-12 0z" />
+        <path
+            android:pathData="M187,175 Q194,182 201,175"
+            android:strokeColor="#290912"
+            android:strokeWidth="4.2"
+            android:strokeLineCap="round" />
+
+        <!-- Cocoa bear (right) ears & head -->
+        <path android:fillColor="#4B1724" android:pathData="M260,120a22,22 0,1 0,44 0a22,22 0,1 0,-44 0z" />
+        <path android:fillColor="#4B1724" android:pathData="M334,120a22,22 0,1 0,44 0a22,22 0,1 0,-44 0z" />
+        <path android:fillColor="#D16A5E" android:pathData="M261,179a57,49 0,1 0,114 0a57,49 0,1 0,-114 0z" />
+        <path android:fillColor="#FF6A92" android:fillAlpha="0.54" android:pathData="M281.5,181a10.5,6 0,1 0,21 0a10.5,6 0,1 0,-21 0z" />
+        <path android:fillColor="#FF6A92" android:fillAlpha="0.54" android:pathData="M333.5,181a10.5,6 0,1 0,21 0a10.5,6 0,1 0,-21 0z" />
+        <path android:fillColor="#290912" android:pathData="M296.4,169a5.6,5.6 0,1 0,11.2 0a5.6,5.6 0,1 0,-11.2 0z" />
+        <path android:fillColor="#290912" android:pathData="M328.4,169a5.6,5.6 0,1 0,11.2 0a5.6,5.6 0,1 0,-11.2 0z" />
+        <path
+            android:pathData="M311,178 Q314.5,182.5 318,178 Q321.5,182.5 325,178"
+            android:strokeColor="#290912"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Matte shield outline separating duo cleanly from shield -->
+        <path
+            android:fillColor="#14040A"
+            android:pathData="M256,196 C298,196 342,207 370,218 C378,221 383,229 383,238 L383,292 C383,366 326,414 256,440 C186,414 129,366 129,292 L129,238 C129,229 134,221 142,218 C170,207 214,196 256,196 Z" />
+
+        <!-- Flat coral-to-rose shield fill -->
+        <path
+            android:pathData="M256,208 C294,208 334,218 360,228 C367,231 371,237 371,245 L371,292 C371,357 320,401 256,426 C192,401 141,357 141,292 L141,245 C141,237 145,231 152,228 C178,218 218,208 256,208 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="141"
+                    android:startY="208"
+                    android:endX="270"
+                    android:endY="426"
+                    android:type="linear">
+                    <item android:offset="0" android:color="#FF5734" />
+                    <item android:offset="0.52" android:color="#FF2E79" />
+                    <item android:offset="1" android:color="#D4135B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Minimal flat verification check -->
+        <path
+            android:pathData="M214,316 L243,345 L302,281"
+            android:strokeColor="#FFF4F7"
+            android:strokeWidth="24"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

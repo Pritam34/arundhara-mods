@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Exact Option A shield silhouette (no bears inside tiny ring) -->
+    <path
+        android:pathData="M256,64 C326,64 398,82 444,100 C456,105 464,118 464,132 L464,224 C464,344 372,422 256,464 C140,422 48,344 48,224 L48,132 C48,118 56,105 68,100 C114,82 186,64 256,64 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="80"
+                android:startY="64"
+                android:endX="420"
+                android:endY="464"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF5734" />
+                <item android:offset="0.52" android:color="#FF2E79" />
+                <item android:offset="1" android:color="#D4135B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M188,266 L236,314 L330,210"
+        android:strokeColor="#FFF4F7"
+        android:strokeWidth="36"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

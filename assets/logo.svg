@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#260913"/>
+      <stop offset="100%" stop-color="#14040A"/>
+    </linearGradient>
+    <linearGradient id="shA" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#FF5734"/>
+      <stop offset="52%" stop-color="#FF2E79"/>
+      <stop offset="100%" stop-color="#D4135B"/>
+    </linearGradient>
+    <clipPath id="clipA"><rect x="90" y="72" width="332" height="160"/></clipPath>
+  </defs>
+  <rect width="512" height="512" fill="url(#bgA)"/>
+  
+    <g clip-path="url(#clipA)">
+      <!-- Panda (left) — lifted so eyes, cheeks & tiny smile peek cleanly over shield -->
+      <circle cx="154" cy="116" r="24" fill="#4B1724"/>
+      <circle cx="234" cy="116" r="24" fill="#4B1724"/>
+      <ellipse cx="195" cy="176" rx="60" ry="52" fill="#FBE8EE"/>
+      <ellipse cx="166" cy="178" rx="11.5" ry="6.5" fill="#FF6A92" opacity="0.62"/>
+      <ellipse cx="222" cy="178" rx="11.5" ry="6.5" fill="#FF6A92" opacity="0.62"/>
+      <circle cx="177" cy="166" r="6" fill="#290912"/>
+      <circle cx="211" cy="166" r="6" fill="#290912"/>
+      <path d="M187 175 Q194 182 201 175" stroke="#290912" stroke-width="4.2" stroke-linecap="round" fill="none"/>
+
+      <!-- Cocoa bear (right) -->
+      <circle cx="282" cy="120" r="22" fill="#4B1724"/>
+      <circle cx="356" cy="120" r="22" fill="#4B1724"/>
+      <ellipse cx="318" cy="179" rx="57" ry="49" fill="#D16A5E"/>
+      <ellipse cx="292" cy="181" rx="10.5" ry="6" fill="#FF6A92" opacity="0.54"/>
+      <ellipse cx="344" cy="181" rx="10.5" ry="6" fill="#FF6A92" opacity="0.54"/>
+      <circle cx="302" cy="169" r="5.6" fill="#290912"/>
+      <circle cx="334" cy="169" r="5.6" fill="#290912"/>
+      <path d="M311 178 Q314.5 182.5 318 178 Q321.5 182.5 325 178" stroke="#290912" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    
+  <path d="M256 196 C298 196 342 207 370 218 C378 221 383 229 383 238 L383 292 C383 366 326 414 256 440 C186 414 129 366 129 292 L129 238 C129 229 134 221 142 218 C170 207 214 196 256 196 Z" fill="#14040A"/>
+  <path d="M256 208 C294 208 334 218 360 228 C367 231 371 237 371 245 L371 292 C371 357 320 401 256 426 C192 401 141 357 141 292 L141 245 C141 237 145 231 152 228 C178 218 218 208 256 208 Z" fill="url(#shA)"/>
+  <path d="M214 316 L243 345 L302 281" stroke="#FFF4F7" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>
