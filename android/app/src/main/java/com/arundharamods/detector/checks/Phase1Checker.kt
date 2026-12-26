@@ -16,13 +16,25 @@ object Phase1Checker {
         "me.weishu.kernelsu" to "KernelSU",
         "com.rifsxd.ksunext" to "KernelSU Next",
         "com.sukisu.ultra" to "SukiSU Ultra",
+        "io.github.shirkneko.sukisu" to "SukiSU",
+        "com.resukisu.manager" to "ReSukiSU",
+        "com.finasu.manager" to "FinaSU",
+        "org.finasu.manager" to "FinaSU",
+        "com.wildksu.manager" to "WildKSU",
+        "com.uksu.manager" to "UKSU",
         "me.bmax.apatch" to "APatch",
+        "com.folkpatch.manager" to "FolkPatch",
         "com.tsng.hidemyapplist" to "Hide My Applist",
         "org.frknkrc44.hma_oss" to "HMA-OSS",
         "org.lsposed.manager" to "LSPosed Manager",
         "io.github.lsposed.manager" to "LSPosed Manager",
+        "io.github.jingmatrix.lsposed" to "JingMatrix LSPosed",
+        "org.matrix.vector.manager" to "Vector Manager",
+        "io.github.jingmatrix.vector" to "Vector Manager",
         "de.robv.android.xposed.installer" to "Xposed Installer",
-        "eu.chainfire.supersu" to "SuperSU"
+        "eu.chainfire.supersu" to "SuperSU",
+        "com.nix24.susdock" to "SusDock",
+        "io.github.jamesclef.omk" to "Oh My Keymint"
     )
 
     private val SU_PATHS = listOf(
@@ -60,7 +72,7 @@ object Phase1Checker {
                     "Root & Hider Managers",
                     CheckStatus.OK,
                     "None",
-                    "No known Magisk, KernelSU, APatch, LSPosed, or HMA manager packages visible."
+                    "No known Magisk, KernelSU, FinaSU, SukiSU, APatch, Vector, LSPosed, or HMA manager packages visible."
                 )
             )
         } else {
@@ -70,54 +82,99 @@ object Phase1Checker {
                     "Root & Hider Managers",
                     CheckStatus.ERROR,
                     "${foundPkgs.size} Found",
-                    "Visible packages: ${foundPkgs.joinToString(", ")}."
+                    "Visible packages: ${foundPkgs.distinct().joinToString(", ")}."
                 )
             )
         }
 
-        // 2. HMA / HMA-OSS Cross-API Consistency + IPC latency check
+        // 2. HMA / HMA-OSS Cross-API Consistency + getPackagesForUid sweep + IPC latency diff
         val t0 = SystemClock.elapsedRealtimeNanos()
         val pkgs = runCatching { pm.getInstalledPackages(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
         val t1 = SystemClock.elapsedRealtimeNanos()
+        val pkgsUninst = runCatching {
+            pm.getInstalledPackages(PackageManager.MATCH_UNINSTALLED_PACKAGES).map { it.packageName }.toSet()
+        }.getOrDefault(pkgs)
         val apps = runCatching { pm.getInstalledApplications(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val launchers = runCatching {
             pm.queryIntentActivities(launcherIntent, 0).map { it.activityInfo.packageName }.toSet()
         }.getOrDefault(emptySet())
+        val svcIntent = Intent(Intent.ACTION_MAIN)
+        val services = runCatching {
+            pm.queryIntentServices(svcIntent, 0).map { it.serviceInfo.packageName }.toSet()
+        }.getOrDefault(emptySet())
 
-        val missingInPkgs = (apps - pkgs).size
+        // Include declared static/shared libraries (e.g. trichromelibrary_*) so they don't trigger false UID leaks
+        val staticLibs: Set<String> = if (Build.VERSION.SDK_INT >= 26) {
+            runCatching {
+                pm.getSharedLibraries(0).mapNotNull { it.declaringPackage?.packageName }.toSet()
+            }.getOrDefault(emptySet())
+        } else emptySet()
+        val knownVisiblePkgs = pkgs + pkgsUninst + staticLibs
+
+        // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
+        val uidLeaks = mutableSetOf<String>()
+        for (uid in 10000..10450) {
+            val arr = runCatching { pm.getPackagesForUid(uid) }.getOrNull() ?: continue
+            for (p in arr) {
+                if (p.isBlank() || knownVisiblePkgs.contains(p)) continue
+                // Skip versioned static shared libs like com.google.android.trichromelibrary_661312733
+                if (p.startsWith("com.google.android.trichromelibrary")) continue
+                uidLeaks.add(p)
+            }
+        }
+
+        // Differential latency: baseline nonexistent package vs target root/hider package queries
+        val baseNs = medianQueryNs(pm, "com.zzz.arundhara.nonexistent.x91")
+        val targetPkgs = listOf("com.topjohnwu.magisk", "org.frknkrc44.hma_oss", "bin.mt.plus", "me.weishu.kernelsu")
+        val worstTargetNs = targetPkgs.maxOfOrNull { medianQueryNs(pm, it) } ?: 0L
+        val latencyRatio = if (baseNs > 0L) worstTargetNs.toDouble() / baseNs.toDouble() else 1.0
+
+        val missingInPkgs = (apps - pkgs).size + (services - pkgsUninst).size
         val missingInApps = (launchers - apps).size
         val listLatencyMs = (t1 - t0) / 1_000_000.0
         when {
+            uidLeaks.isNotEmpty() -> {
+                penalty += 42
+                val preview = uidLeaks.take(4).joinToString(", ")
+                items.add(
+                    CheckItem(
+                        "App-List & HMA Check",
+                        CheckStatus.ERROR,
+                        "UID Leak",
+                        "getPackagesForUid revealed ${uidLeaks.size} package(s) hidden from getInstalledPackages: $preview."
+                    )
+                )
+            }
             missingInPkgs > 2 || missingInApps > 2 -> {
                 penalty += 35
                 items.add(
                     CheckItem(
-                        "HMA Cross-API Consistency",
+                        "App-List & HMA Check",
                         CheckStatus.ERROR,
                         "Mismatch",
-                        "PackageManager lists diverge (apps-pkgs=$missingInPkgs, launch-apps=$missingInApps). Possible app-list filtering."
+                        "PackageManager lists diverge (apps/svc-pkgs=$missingInPkgs, launch-apps=$missingInApps). Possible HMA-OSS filtering."
                     )
                 )
             }
-            listLatencyMs > 180.0 -> {
-                penalty += 15
+            listLatencyMs > 220.0 || (latencyRatio > 4.2 && worstTargetNs > 4_500_000L) -> {
+                penalty += 18
                 items.add(
                     CheckItem(
-                        "HMA Cross-API Consistency",
+                        "App-List & HMA Check",
                         CheckStatus.WARN,
                         "Slow IPC",
-                        "Package query took ${"%.1f".format(listLatencyMs)} ms; APIs matched, but elevated IPC latency can accompany hooking."
+                        "list=${"%.1f".format(listLatencyMs)}ms, target/base ratio=${"%.1f".format(latencyRatio)}x. Elevated IPC overhead can accompany Zygisk app-list hooks."
                     )
                 )
             }
             else -> {
                 items.add(
                     CheckItem(
-                        "HMA Cross-API Consistency",
+                        "App-List & HMA Check",
                         CheckStatus.OK,
                         "Consistent",
-                        "getInstalledPackages (${pkgs.size}), Applications (${apps.size}), and Launcher (${launchers.size}) agree."
+                        "Installed (${pkgs.size}), Applications (${apps.size}), Launcher (${launchers.size}), and UID sweep agree."
                     )
                 )
             }
@@ -197,7 +254,7 @@ object Phase1Checker {
             )
         }
 
-        // 5. Custom ROM / System Overlay Packages (real-world non-stock OS detection)
+        // 5. Custom ROM / System Overlay Packages
         val romPrefixes = listOf(
             "org.lineageos.", "lineageos.platform", "org.zeroone.", "zeroone.platform",
             "org.crdroid.", "org.evolution.", "org.pixelos.", "org.derpfest.",
@@ -211,7 +268,7 @@ object Phase1Checker {
                 if (romMatches.size > 4) " (+${romMatches.size - 4} more)" else ""
             items.add(
                 CheckItem(
-                    "Custom ROM / OS Packages",
+                    "Custom ROM Packages",
                     CheckStatus.WARN,
                     "${romMatches.size} Found",
                     "Detected non-stock OS packages/overlays: $preview."
@@ -220,7 +277,7 @@ object Phase1Checker {
         } else {
             items.add(
                 CheckItem(
-                    "Custom ROM / OS Packages",
+                    "Custom ROM Packages",
                     CheckStatus.OK,
                     "Stock OS",
                     "No LineageOS, ZeroOne, crDroid, Evolution, or other custom ROM package traces found."
@@ -228,7 +285,7 @@ object Phase1Checker {
             )
         }
 
-        // 6. Developer Options (Benign / INFO only — low false-positive policy)
+        // 6. Developer Options (Benign / INFO only)
         val devOn = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
         }.getOrNull()
@@ -241,10 +298,10 @@ object Phase1Checker {
                 CheckStatus.INFO,
                 when (devOn) {
                     null -> "Unavailable"
-                    true -> if (adbOn == true) "On + ADB" else "On (Benign)"
+                    true -> if (adbOn == true) "On + ADB" else "On"
                     false -> "Off"
                 },
-                "Informational only — hidden/blocked on some Android betas, and never flagged as root alone."
+                "Informational only — never flagged as root alone, and degrades gracefully if restricted."
             )
         )
 
@@ -261,13 +318,24 @@ object Phase1Checker {
                     "Power-User Tools",
                     CheckStatus.INFO,
                     "${powerTools.size} Installed",
-                    "Detected ${powerTools.joinToString(", ")} — logged as info only (not root by itself)."
+                    "Detected ${powerTools.joinToString(", ")} — logged as info only."
                 )
             )
         }
 
         val score = (100 - penalty).coerceIn(5, 99)
-        val clean = penalty < 25 && items.none { it.status == CheckStatus.ERROR }
+        val clean = score >= 85 && items.none { it.status == CheckStatus.ERROR }
         return PhaseResult(score = score, clean = clean, items = items)
+    }
+
+    private fun medianQueryNs(pm: PackageManager, pkg: String): Long {
+        val samples = LongArray(5)
+        for (i in samples.indices) {
+            val s = SystemClock.elapsedRealtimeNanos()
+            runCatching { pm.getPackageInfo(pkg, 0) }
+            samples[i] = SystemClock.elapsedRealtimeNanos() - s
+        }
+        samples.sort()
+        return samples[2]
     }
 }
