@@ -373,17 +373,18 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
             found << p;
         }
 
-        bool exist_diff = ((e_fac == 0) != (libc_err == 0)) ||
-                          ((e_fac == 0) != (e_stat == 0)) ||
-                          ((e_fac == 0) != (e_open == 0));
+        auto exists_code = [](int e) -> bool { return e == 0 || e == EACCES; };
+        bool exist_diff = (exists_code(e_fac) != exists_code(libc_err)) ||
+                          (exists_code(e_fac) != exists_code(e_stat)) ||
+                          (exists_code(e_fac) != exists_code(e_open));
         if (exist_diff) {
             mismatch++;
             if (mm.tellp() > 0) mm << ",";
             mm << p;
         } else if (e_fac != libc_err || e_fac != e_stat || e_fac != e_open) {
-            // Only flag true EACCES vs ENOENT contradictions (selective tracepoint/SUSFS hooks)
+            // Only flag true EACCES/0 vs ENOENT contradictions (selective tracepoint/SUSFS hooks)
             auto is_acc_vs_noent = [](int a, int b) {
-                return (a == EACCES && b == ENOENT) || (a == ENOENT && b == EACCES);
+                return ((a == EACCES || a == 0) && b == ENOENT) || (a == ENOENT && (b == EACCES || b == 0));
             };
             if (is_acc_vs_noent(e_fac, libc_err) || is_acc_vs_noent(e_fac, e_stat) || is_acc_vs_noent(e_fac, e_open)) {
                 errno_mismatch++;
