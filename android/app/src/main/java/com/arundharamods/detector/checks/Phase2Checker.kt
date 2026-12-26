@@ -118,7 +118,6 @@ object Phase2Checker {
             val srcTag = if (isoRaw != null) "isolatedProcess" else "in-process"
             val isoLines = isoRaw?.let { NativeBridge.parseSemicolonKv(it)["mount_lines"]?.toIntOrNull() }
             val appLines = NativeBridge.parseSemicolonKv(appRaw)["mount_lines"]?.toIntOrNull()
-            val mountCountDiff = if (isoLines != null && appLines != null) kotlin.math.abs(isoLines - appLines) else 0
             val countNote = if (isoLines != null && appLines != null) " · iso/app=$isoLines/$appLines" else ""
             if (mountRaw == "unreadable") {
                 items.add(
@@ -149,14 +148,14 @@ object Phase2Checker {
                             )
                         )
                     }
-                    orphan > 0 || dupSys > 0 || mountCountDiff >= 4 -> {
+                    orphan > 0 || dupSys > 0 -> {
                         penalty += 28
                         items.add(
                             CheckItem(
                                 "Mount Namespace",
                                 CheckStatus.WARN,
                                 "Inconsistent",
-                                "[$srcTag] mountinfo chain anomaly (orphan_parent=$orphan, dup_sys=$dupSys, diff=$mountCountDiff)$countNote — possible SUSFS mount hiding."
+                                "[$srcTag] mountinfo chain anomaly (orphan_parent=$orphan, dup_sys=$dupSys)$countNote — possible SUSFS mount hiding."
                             )
                         )
                     }
