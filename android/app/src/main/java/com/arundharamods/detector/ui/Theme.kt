@@ -13,10 +13,10 @@ import com.arundharamods.detector.checks.PalettePreset
 
 object PhiTokens {
     val s2 = 8.dp
-    val s3 = 13.dp
-    val s4 = 21.dp
-    val s5 = 34.dp
-    val s6 = 55.dp
+    val s3 = 12.dp
+    val s4 = 18.dp
+    val s5 = 28.dp
+    val s6 = 44.dp
 }
 
 data class AppColors(
@@ -57,14 +57,11 @@ fun rememberAppColors(
     } else null
 
     val seed = dynamicScheme?.primary ?: Color(palette.c1)
-    val seed2 = dynamicScheme?.tertiary ?: Color(palette.c2)
+    val seed2 = dynamicScheme?.primary ?: Color(palette.c2)
     val deep = Color(palette.deep)
     val wine = Color(palette.wine)
 
-    val isRose = palette == PalettePreset.ROSE && dynamicScheme == null
-    val darkBg = dynamicScheme?.background ?: Color(palette.darkBg)
-    val lightBg = dynamicScheme?.background ?: Color(palette.lightBg)
-    val bg = if (dark) darkBg else lightBg
+    val bg = dynamicScheme?.background ?: if (dark) Color(palette.darkBg) else Color(palette.lightBg)
 
     val surface: Color
     val surfaceSolid: Color
@@ -74,32 +71,34 @@ fun rememberAppColors(
     val muted: Color
 
     if (dynamicScheme != null) {
-        surface = dynamicScheme.surfaceContainer.copy(alpha = 0.92f)
+        surface = dynamicScheme.surfaceContainer
         surfaceSolid = dynamicScheme.surfaceContainerHigh
         surfaceSoft = dynamicScheme.surfaceContainerHighest
-        border = dynamicScheme.outlineVariant.copy(alpha = 0.55f)
+        border = dynamicScheme.outlineVariant.copy(alpha = 0.50f)
         text = dynamicScheme.onSurface
         muted = dynamicScheme.onSurfaceVariant
-    } else if (isRose) {
-        surface = if (dark) Color(0xDB2A0C15) else Color(0xE6FFFFFF)
-        surfaceSolid = if (dark) Color(0xFF240A12) else Color.White
-        surfaceSoft = if (dark) Color(0xFF320F1A) else Color(0xFFFDE6ED)
-        border = if (dark) Color(0x38FF5782) else Color(0x33FF2E79)
-        text = if (dark) Color(0xFFFFEDF2) else Color(0xFF340B18)
-        muted = if (dark) Color(0xFFDFA6B8) else Color(0xFF7A3B4E)
+    } else if (palette == PalettePreset.ROSE) {
+        val softMix = if (design == DesignStyle.HYPEROS) 0.06f else 0.02f
+        surface = if (dark) lerp(Color(0xFF181316), seed, softMix) else lerp(Color.White, seed, softMix * 0.4f)
+        surfaceSolid = if (dark) Color(0xFF1B1519) else Color.White
+        surfaceSoft = if (dark) Color(0xFF231B20) else Color(0xFFF5EBF0)
+        border = if (dark) Color(0xFF34262E) else Color(0xFFE8D7DF)
+        text = if (dark) Color(0xFFF3ECEF) else Color(0xFF1C1317)
+        muted = if (dark) Color(0xFFA08E97) else Color(0xFF6E5A63)
     } else {
-        surface = if (dark) lerp(darkBg, seed, 0.10f).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.92f)
-        surfaceSolid = if (dark) lerp(darkBg, seed, 0.10f) else Color.White
-        surfaceSoft = if (dark) lerp(darkBg, seed, 0.16f) else lerp(Color.White, seed, 0.09f)
-        border = if (dark) seed.copy(alpha = 0.28f) else seed.copy(alpha = 0.22f)
-        text = if (dark) Color(0xFFF4F6FB) else lerp(Color(0xFF0B0D12), wine, 0.88f)
-        muted = if (dark) lerp(Color(0xFFC7CFDC), seed2, 0.28f) else lerp(Color(0xFF64748B), wine, 0.58f)
+        val neutralTint = if (design == DesignStyle.HYPEROS) 0.05f else 0.01f
+        surface = if (dark) lerp(Color(0xFF13171D), seed, neutralTint) else lerp(Color.White, seed, neutralTint * 0.5f)
+        surfaceSolid = if (dark) Color(0xFF161B22) else Color.White
+        surfaceSoft = if (dark) Color(0xFF1B212A) else Color(0xFFEDF0F4)
+        border = if (dark) Color(0xFF252C36) else Color(0xFFDCE1E8)
+        text = if (dark) Color(0xFFE8EDF2) else Color(0xFF14181F)
+        muted = if (dark) Color(0xFF8B96A5) else Color(0xFF5D6775)
     }
 
     val radius = when (design) {
-        DesignStyle.HYPEROS -> 21f
-        DesignStyle.HYBRID -> 26f
-        DesignStyle.MATERIAL -> 34f
+        DesignStyle.CALM -> 14f
+        DesignStyle.HYPEROS -> 20f
+        DesignStyle.MATERIAL -> 24f
     }
 
     return AppColors(
@@ -114,15 +113,15 @@ fun rememberAppColors(
         seed2 = seed2,
         deep = deep,
         wine = wine,
-        plate = if (dynamicScheme != null) lerp(darkBg, Color.Black, 0.45f) else Color(palette.plate),
-        dot = if (dynamicScheme != null) Color(0xFFF5F5F7) else Color(palette.dot),
-        pass = if (dark) Color(0xFF22FF7A) else Color(0xFF00B853),
-        passHi = if (dark) Color(0xFF69F0AE) else Color(0xFF00E676),
-        passOnSolid = if (dark) Color(0xFF052E16) else Color.White,
-        warn = Color(0xFFFFB020),
-        warnHi = Color(0xFFFFD166),
-        err = Color(0xFFFF3B5C),
-        errHi = Color(0xFFFF2E79),
+        plate = if (dynamicScheme != null) lerp(bg, Color.Black, 0.35f) else Color(palette.plate),
+        dot = if (dynamicScheme != null) Color(0xFFE5EAF0) else Color(palette.dot),
+        pass = if (dark) Color(0xFF2EBD72) else Color(0xFF1F9456),
+        passHi = if (dark) Color(0xFF42CE84) else Color(0xFF28AB66),
+        passOnSolid = if (dark) Color(0xFF062113) else Color.White,
+        warn = if (dark) Color(0xFFD49B38) else Color(0xFFB57C18),
+        warnHi = if (dark) Color(0xFFE3B155) else Color(0xFFC98D24),
+        err = if (dark) Color(0xFFDC5A5A) else Color(0xFFC53C3C),
+        errHi = if (dark) Color(0xFFE67070) else Color(0xFFD44C4C),
         cardRadiusDp = radius,
         dark = dark
     )

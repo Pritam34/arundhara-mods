@@ -152,33 +152,31 @@ fun DeviceSpecCard(
             .clip(cardShape)
             .background(colors.surface)
             .border(1.dp, colors.border, cardShape)
-            .padding(13.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         @Composable
         fun plateBox(plateMod: Modifier) {
             Box(
                 modifier = plateMod
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(colors.plate)
-                    .border(1.dp, colors.seed.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .clickable { revealColor = !revealColor }
-                    .padding(5.dp),
+                    .padding(3.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(7.dp))
                         .clipToBounds()
                 ) {
                     val dstSize = IntSize(size.width.toInt(), size.height.toInt())
-                    // Base dot-matrix layer
                     drawImage(
                         image = dotImg,
                         dstSize = dstSize,
                         alpha = 1f - (revealProgress * 0.85f)
                     )
-                    // Bottom-to-top wipe reveal of full-color layer
                     if (revealProgress > 0.01f) {
                         val hPx = (size.height * revealProgress).toInt().coerceIn(1, size.height.toInt().coerceAtLeast(1))
                         val srcH = (colorImg.height * revealProgress).toInt().coerceIn(1, colorImg.height)
@@ -200,109 +198,78 @@ fun DeviceSpecCard(
         fun infoCol(colMod: Modifier) {
             Column(
                 modifier = colMod,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = modelLabel.uppercase(),
-                            color = colors.text,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.SansSerif,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = codeSoc,
-                            color = colors.muted,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.surfaceSoft)
-                            .border(1.dp, colors.border, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(colors.pass)
-                        )
-                        Text(
-                            text = osBadge,
-                            color = colors.text,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(colors.seed.copy(alpha = 0.35f), colors.border)
-                            )
-                        )
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = patchLabel,
+                        text = modelLabel,
+                        color = colors.text,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Text(
+                        text = osBadge,
                         color = colors.muted,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceSoft)
+                            .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = codeSoc,
+                    color = colors.muted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    lineHeight = 14.sp,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Patch $patchLabel",
+                        color = colors.muted,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmallPillButton(
-                            label = if (revealColor) "Show Dots" else "Show Color",
-                            colors = colors,
-                            onClick = { revealColor = !revealColor }
-                        )
-                        SmallPillButton(
-                            label = "Photo",
-                            colors = colors,
-                            onClick = onPickPhoto
-                        )
-                    }
+                    Text(
+                        text = if (revealColor) "Tap image for dots" else "Dot matrix",
+                        color = colors.muted.copy(alpha = 0.72f),
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
 
         if (isWide) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 plateBox(
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(aspect.coerceIn(1.1f, 2.0f))
-                        .padding(horizontal = 12.dp)
+                        .aspectRatio(aspect.coerceIn(1.2f, 2.2f))
+                        .padding(horizontal = 24.dp)
                 )
                 infoCol(Modifier.fillMaxWidth())
             }
         } else {
-            val plateW = 64f
-            val plateH = (plateW / aspect).coerceIn(92f, 114f)
+            val plateW = 46f
+            val plateH = (plateW / aspect).coerceIn(70f, 84f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

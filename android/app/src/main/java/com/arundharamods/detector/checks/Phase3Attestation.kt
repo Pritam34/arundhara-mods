@@ -1,32 +1,60 @@
 package com.arundharamods.detector.checks
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.util.Date
 
 /**
- * Phase 3: Genuine Android KeyStore Hardware Key Attestation + RootOfTrust parser
- * + optional backend verification hook + MediaTek EL3 (bl2_ext / fenrir) risk caveat.
+ * Phase 3: Genuine Android KeyStore Hardware Key Attestation
+ * - Full X.509 signature chain verification + Google Root SPKI SHA-256 pinning (+ live refresh from Google)
+ * - Direct Google live CRL check (https://android.googleapis.com/attestation/status, 6h cache)
+ * - Full KeyDescription validation: nonce echo, RootOfTrust.verifiedBootHash vs ro.boot.vbmeta.digest,
+ *   patch-level tags (706/718/719), and tag 709 attestationApplicationId vs our package & APK signing cert
+ * - Optional HTTPS backend verification hook + honest platform-specific notes (MTK / Unisoc / Qualcomm)
  */
 object Phase3Attestation {
     private const val KEY_ALIAS = "arundhara_attest_key_v1"
     private const val ATTESTATION_OID = "1.3.6.1.4.1.11129.2.1.17"
+    private const val GOOGLE_CRL_URL = "https://android.googleapis.com/attestation/status"
+    private const val GOOGLE_ROOTS_URL = "https://android.googleapis.com/attestation/root"
+    private const val CRL_CACHE_MS = 6L * 60L * 60L * 1000L
+    private const val ROOTS_CACHE_MS = 24L * 60L * 60L * 1000L
+
+    // Official Google Hardware Attestation Root SPKI SHA-256 digests (retrieved from android.googleapis.com/attestation/root)
+    private val PINNED_GOOGLE_SPKI_SHA256 = setOf(
+        "feb2ea7551ee316ed4bb443c8293b884dbfdea40b603ee3e4f4a897e4580fbae", // serialNumber=f92009e853b6b045 (2022–2042)
+        "3ee44512a1af2beb39c889490c60ea3f82e43f5d5a5532f5ab9419f676cd07ec", // Key Attestation CA1 (2025–2035)
+        "448683040b314116a2de8d318812da1d14ee2102a661859d8a8750ab1e4234c1"  // PQC Key Attestation CA1 (2026–2036)
+    )
 
     fun isMediaTekDevice(): Boolean {
         val props = if (NativeBridge.isLoaded) NativeBridge.parseKv(NativeBridge.probeKernelAndProps()) else emptyMap()
         val hwStr = "${Build.HARDWARE} ${props["platform"].orEmpty()} ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else ""}".lowercase()
         return Regex("\\b(mt\\d+|mediatek|dimensity|helio)\\b").containsMatchIn(hwStr)
+    }
+
+    fun isUnisocDevice(): Boolean {
+        val props = if (NativeBridge.isLoaded) NativeBridge.parseKv(NativeBridge.probeKernelAndProps()) else emptyMap()
+        val hwStr = "${Build.HARDWARE} ${props["platform"].orEmpty()} ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else ""}".lowercase()
+        return Regex("\\b(ums\\d+|unisoc|sprd|spreadtrum|sc\\d+|t6\\d\\d|t7\\d\\d|t8\\d\\d)\\b").containsMatchIn(hwStr)
     }
 
     fun detectedSocLabel(): String {
@@ -38,15 +66,18 @@ object Phase3Attestation {
         return soc.ifBlank { "SoC" }
     }
 
-    fun run(serverUrl: String): PhaseResult {
+    fun run(context: Context, serverUrl: String): PhaseResult {
         val items = mutableListOf<CheckItem>()
         var penalty = 0
 
         val props = if (NativeBridge.isLoaded) NativeBridge.parseKv(NativeBridge.probeKernelAndProps()) else emptyMap()
         val propBootState = props["verified_boot_state"].orEmpty()
         val propLocked = props["flash_locked"].orEmpty()
+        val propVbDigest = props["vbmeta_digest"].orEmpty().lowercase()
+        val propVendorPatch = props["vendor_patch"].orEmpty().ifBlank { Build.VERSION.SECURITY_PATCH }
         val hasCustomRomProps = props["custom_rom_props"].orEmpty().isNotBlank()
         val isMediaTek = isMediaTekDevice()
+        val isUnisoc = isUnisocDevice()
         val socLabel = detectedSocLabel()
 
         // Generate fresh hardware attestation chain
@@ -73,7 +104,7 @@ object Phase3Attestation {
             penalty += 30
             items.add(
                 CheckItem(
-                    "Hardware Key Attestation",
+                    "Key Attestation Chain",
                     CheckStatus.WARN,
                     "Unavailable",
                     "Device KeyStore could not generate an attestation certificate chain (software-only or broken TEE)."
@@ -81,7 +112,7 @@ object Phase3Attestation {
             )
             items.add(
                 CheckItem(
-                    "RootOfTrust vs ro.boot.*",
+                    "RootOfTrust vs vbmeta",
                     CheckStatus.INFO,
                     "Skipped",
                     "Requires attestation extension from TEE/StrongBox."
@@ -97,31 +128,89 @@ object Phase3Attestation {
                 0 -> "Software"
                 else -> "Unknown"
             }
-            val googleRootHint = root.issuerX500Principal.name.contains("f92009e853b6b045", ignoreCase = true) ||
-                root.subjectX500Principal.name.contains("Google", ignoreCase = true)
 
-            if (parsed.securityLevel >= 1) {
-                items.add(
-                    CheckItem(
-                        "Key Attestation Chain",
-                        CheckStatus.OK,
-                        "$secLabel (${chain.size})",
-                        "Generated ${chain.size}-cert X.509 chain backed by $secLabel. Root hint: ${if (googleRootHint) "Google-like issuer" else root.issuerX500Principal.name.take(36)} (full crypto check requires server)."
+            // 1. Cryptographic signature chain verification + Google SPKI root pinning
+            val sigBroken = verifyChainSignatures(chain)
+            val now = Date()
+            val leafValid = runCatching { leaf.checkValidity(now); true }.getOrDefault(false)
+            val trustedRoots = loadGoogleRootSpkis(context)
+            val rootSpki = sha256Hex(root.publicKey.encoded)
+            val isLegacyF920 = root.subjectX500Principal.name.contains("f92009e853b6b045", ignoreCase = true)
+            val spkiTrusted = trustedRoots.contains(rootSpki)
+
+            when {
+                sigBroken != null -> {
+                    penalty += 55
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.ERROR,
+                            "Bad Sig",
+                            "X.509 signature chain verification failed at $sigBroken — forged or corrupted keybox."
+                        )
                     )
-                )
-            } else {
-                penalty += 28
-                items.add(
-                    CheckItem(
-                        "Key Attestation Chain",
-                        CheckStatus.WARN,
-                        "Software",
-                        "Attestation securityLevel reports Software instead of TEE/StrongBox."
+                }
+                !spkiTrusted && !isLegacyF920 -> {
+                    penalty += 52
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.ERROR,
+                            "Untrusted Root",
+                            "Root SPKI (${rootSpki.take(12)}…) is not in Google's Hardware Attestation Root CAs. Issuer: ${root.subjectX500Principal.name.take(40)}."
+                        )
                     )
-                )
+                }
+                parsed.securityLevel < 1 -> {
+                    penalty += 28
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.WARN,
+                            "Software",
+                            "Attestation securityLevel reports Software instead of TEE/StrongBox."
+                        )
+                    )
+                }
+                !leafValid -> {
+                    penalty += 22
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.WARN,
+                            "Expired Leaf",
+                            "Leaf attestation certificate is outside validity dates (${leaf.notAfter})."
+                        )
+                    )
+                }
+                !spkiTrusted && isLegacyF920 -> {
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.INFO,
+                            "$secLabel (Legacy)",
+                            "${chain.size}-cert chain verified cryptographically to legacy f92009e853b6b045 root (SPKI ${rootSpki.take(12)}…)."
+                        )
+                    )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "Key Attestation Chain",
+                            CheckStatus.OK,
+                            "$secLabel (${chain.size})",
+                            "Verified ${chain.size}-cert signature chain to pinned Google Root SPKI (${rootSpki.take(12)}…)."
+                        )
+                    )
+                }
             }
 
-            // RootOfTrust vs ro.boot.*
+            // 2. Direct Google Public CRL Check (catches leaked/revoked keyboxes used by OMK / TrickyStore)
+            val crlRes = checkGoogleCrl(context, chain)
+            items.add(crlRes.first)
+            penalty += crlRes.second
+
+            // 3. Nonce echo + RootOfTrust + verifiedBootHash vs ro.boot.vbmeta.digest
             val rotLocked = parsed.deviceLocked
             val rotState = when (parsed.verifiedBootState) {
                 0 -> "green"
@@ -130,18 +219,45 @@ object Phase3Attestation {
                 3 -> "red"
                 else -> "unknown"
             }
+            val nonceOk = parsed.challenge != null && parsed.challenge.contentEquals(nonce)
+            val teeVbHash = parsed.verifiedBootHashHex.orEmpty().lowercase()
+            val vbHashZero = teeVbHash.isNotBlank() && teeVbHash.all { it == '0' }
+            val vbHashMismatch = teeVbHash.isNotBlank() && propVbDigest.isNotBlank() &&
+                propVbDigest.length >= 32 && teeVbHash != propVbDigest
             val propMismatch = (rotLocked == false && propLocked == "1") ||
                 (rotState == "orange" && propBootState.equals("green", true))
 
             when {
+                !nonceOk -> {
+                    penalty += 50
+                    items.add(
+                        CheckItem(
+                            "RootOfTrust vs vbmeta",
+                            CheckStatus.ERROR,
+                            "Nonce Replay",
+                            "Attestation challenge in leaf certificate did not echo our fresh 32-byte nonce."
+                        )
+                    )
+                }
                 propMismatch -> {
                     penalty += 50
                     items.add(
                         CheckItem(
-                            "RootOfTrust vs ro.boot.*",
+                            "RootOfTrust vs vbmeta",
                             CheckStatus.ERROR,
                             "Spoofed",
-                            "TEE RootOfTrust reports locked=$rotLocked / state=$rotState, while ro.boot.* claims locked=$propLocked / state=$propBootState (lkpatcher/resetprop pattern)."
+                            "TEE RootOfTrust reports locked=$rotLocked / state=$rotState, while ro.boot.* claims locked=$propLocked / state=$propBootState."
+                        )
+                    )
+                }
+                vbHashZero || vbHashMismatch -> {
+                    penalty += 45
+                    items.add(
+                        CheckItem(
+                            "RootOfTrust vs vbmeta",
+                            CheckStatus.ERROR,
+                            "Hash Mismatch",
+                            "TEE verifiedBootHash (${teeVbHash.take(12)}…) contradicts ro.boot.vbmeta.digest (${propVbDigest.take(12)}…) — KeyMint spoofing pattern."
                         )
                     )
                 }
@@ -149,7 +265,7 @@ object Phase3Attestation {
                     penalty += 40
                     items.add(
                         CheckItem(
-                            "RootOfTrust vs ro.boot.*",
+                            "RootOfTrust vs vbmeta",
                             CheckStatus.ERROR,
                             "Unlocked",
                             "TEE RootOfTrust reports deviceLocked=$rotLocked, verifiedBootState=$rotState."
@@ -157,62 +273,100 @@ object Phase3Attestation {
                     )
                 }
                 rotLocked == true && hasCustomRomProps -> {
-                    penalty += 35
+                    penalty += 38
                     items.add(
                         CheckItem(
-                            "RootOfTrust vs ro.boot.*",
+                            "RootOfTrust vs vbmeta",
                             CheckStatus.ERROR,
                             "Spoofed TEE?",
-                            "TEE claims locked/$rotState on a custom ROM (${props["custom_rom_props"]}). Verify certificate chain on server for Keybox/TrickyStore spoofing or self-signed AVB key."
+                            "TEE claims locked/$rotState on a custom ROM (${props["custom_rom_props"]}). Possible KeyMint/Keybox spoofing."
                         )
                     )
                 }
                 rotLocked == true && isMediaTek -> {
-                    penalty += 15
+                    penalty += 12
                     items.add(
                         CheckItem(
-                            "RootOfTrust vs ro.boot.*",
+                            "RootOfTrust vs vbmeta",
                             CheckStatus.WARN,
                             "EL3 Caveat",
-                            "TEE reports locked/$rotState, matching ro.boot.* — caveat: preloader/EL3 exploits (bl2_ext/fenrir) can spoof state before TEE boots on unpatched MTK."
+                            "TEE reports locked/$rotState matching ro.boot.* (caveat: unpatched MTK preloader/EL3 exploits can spoof before TEE boots)."
                         )
                     )
                 }
                 rotLocked == true -> {
+                    val vbNote = if (teeVbHash.isNotBlank() && propVbDigest.isNotBlank()) " · vbmeta hash matched" else ""
                     items.add(
                         CheckItem(
-                            "RootOfTrust vs ro.boot.*",
+                            "RootOfTrust vs vbmeta",
                             CheckStatus.OK,
                             "Locked",
-                            "TEE RootOfTrust matches locked/$rotState bootloader state."
+                            "TEE RootOfTrust matches locked/$rotState bootloader state$vbNote."
                         )
                     )
                 }
                 else -> {
-                    if (hasCustomRomProps) {
-                        penalty += 28
-                        items.add(
-                            CheckItem(
-                                "RootOfTrust vs ro.boot.*",
-                                CheckStatus.WARN,
-                                "Unverified",
-                                "RootOfTrust field absent ($secLabel) on a custom ROM (${props["custom_rom_props"]}). Server-side chain verification required."
-                            )
+                    items.add(
+                        CheckItem(
+                            "RootOfTrust vs vbmeta",
+                            if (hasCustomRomProps) CheckStatus.WARN else CheckStatus.INFO,
+                            if (hasCustomRomProps) "Unverified" else "Partial",
+                            "Attestation extension parsed ($secLabel), but RootOfTrust fields were absent."
                         )
-                    } else {
-                        items.add(
-                            CheckItem(
-                                "RootOfTrust vs ro.boot.*",
-                                CheckStatus.INFO,
-                                "Partial",
-                                "Attestation extension parsed ($secLabel), but RootOfTrust fields were absent."
-                            )
-                        )
-                    }
+                    )
+                    if (hasCustomRomProps) penalty += 28
                 }
             }
 
-            // Optional backend server verification
+            // 4. Tag 709 attestationApplicationId + Patch-Level Tags (catches Oh My Keymint / TrickyStore mismatches)
+            val appSigHex = currentAppCertSha256(context)
+            val appIdPkgOk = parsed.appPackages.contains(context.packageName)
+            val appIdSigOk = appSigHex == null || parsed.appSigDigestsHex.isEmpty() || parsed.appSigDigestsHex.contains(appSigHex)
+
+            val osPatchYm = Build.VERSION.SECURITY_PATCH.replace("-", "").take(6)
+            val vendorPatchYm = propVendorPatch.replace("-", "").take(6)
+            val teeOsYm = parsed.osPatchLevel?.toString()?.take(6).orEmpty()
+            val teeVendorYm = parsed.vendorPatchLevel?.toString()?.take(6).orEmpty()
+            val patchMismatch = (teeOsYm.length == 6 && osPatchYm.length == 6 && teeOsYm != osPatchYm) ||
+                (teeVendorYm.length == 6 && vendorPatchYm.length == 6 && teeVendorYm != vendorPatchYm)
+
+            when {
+                parsed.appPackages.isNotEmpty() && (!appIdPkgOk || !appIdSigOk) -> {
+                    penalty += 48
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.ERROR,
+                            "Tag 709 Fail",
+                            "attestationApplicationId mismatch (pkgs=${parsed.appPackages.take(2)}, sigOk=$appIdSigOk) — KeyMint interceptor signature."
+                        )
+                    )
+                }
+                patchMismatch -> {
+                    penalty += 30
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.WARN,
+                            "Patch Drift",
+                            "TEE patch (os=${teeOsYm.ifBlank { "?" }}, vendor=${teeVendorYm.ifBlank { "?" }}) differs from OS props (os=$osPatchYm, vendor=$vendorPatchYm)."
+                        )
+                    )
+                }
+                else -> {
+                    val tagNote = if (appIdPkgOk && appIdSigOk) "Tag 709 matched APK cert" else "Tag 709 absent"
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.OK,
+                            "Consistent",
+                            "$tagNote · osPatch=${teeOsYm.ifBlank { "?" }}, vendorPatch=${teeVendorYm.ifBlank { "?" }}, bootPatch=${parsed.bootPatchLevel ?: "?"}."
+                        )
+                    )
+                }
+            }
+
+            // 5. Optional backend server verification
             val cleanUrl = serverUrl.trim()
             if (cleanUrl.startsWith("https://")) {
                 val serverRes = postAttestation(cleanUrl, nonce, chain)
@@ -221,32 +375,145 @@ object Phase3Attestation {
             } else {
                 items.add(
                     CheckItem(
-                        "Server CA & Live CRL",
+                        "Custom Server Verify",
                         CheckStatus.INFO,
-                        "Local Only",
-                        "No HTTPS attestation backend set in Settings. Add your server URL to verify Google Root CA signatures and live keybox CRL revocations."
+                        "Optional",
+                        "Add an HTTPS backend URL in Settings for server-side challenge & RKP attestation scoring."
                     )
                 )
             }
         }
 
-        // MediaTek-only EL3 bootchain risk check (hidden automatically on Snapdragon / non-MTK phones)
-        if (isMediaTek) {
-            val vendorPatch = props["vendor_patch"].orEmpty().ifBlank { Build.VERSION.SECURITY_PATCH }
-            items.add(
-                CheckItem(
-                    "MTK Bootchain Exploit Risk",
-                    CheckStatus.WARN,
-                    "MTK Review",
-                    "Detected MediaTek platform ($socLabel, patch $vendorPatch). Client apps cannot read lk/bl2_ext directly — pair with server risk scoring."
+        // Platform-specific note (honest labeling for MediaTek, Unisoc, Qualcomm/other)
+        when {
+            isMediaTek -> {
+                items.add(
+                    CheckItem(
+                        "Platform Risk (MTK)",
+                        CheckStatus.WARN,
+                        "MTK Review",
+                        "MediaTek ($socLabel, patch $propVendorPatch). Client apps cannot inspect lk/bl2_ext directly — pair with server checks."
+                    )
                 )
-            )
-            penalty += 10
+                penalty += 8
+            }
+            isUnisoc -> {
+                items.add(
+                    CheckItem(
+                        "Platform Info (Unisoc)",
+                        CheckStatus.INFO,
+                        socLabel,
+                        "Unisoc chipset detected — note that valid leaked/private keyboxes require server-side risk checks."
+                    )
+                )
+            }
+            else -> {
+                items.add(
+                    CheckItem(
+                        "Platform Info",
+                        CheckStatus.INFO,
+                        socLabel,
+                        "Hardware attestation checked locally; combine with backend verification for full trust."
+                    )
+                )
+            }
         }
 
         val score = (100 - penalty).coerceIn(5, 99)
-        val clean = penalty < 25 && items.none { it.status == CheckStatus.ERROR }
+        val clean = score >= 85 && items.none { it.status == CheckStatus.ERROR }
         return PhaseResult(score = score, clean = clean, items = items)
+    }
+
+    private fun verifyChainSignatures(chain: List<X509Certificate>): String? {
+        for (i in 0 until chain.size - 1) {
+            val ok = runCatching { chain[i].verify(chain[i + 1].publicKey); true }.getOrDefault(false)
+            if (!ok) return "cert[$i]"
+        }
+        val root = chain.last()
+        if (root.issuerX500Principal == root.subjectX500Principal) {
+            val rootOk = runCatching { root.verify(root.publicKey); true }.getOrDefault(false)
+            if (!rootOk) return "root"
+        }
+        return null
+    }
+
+    private fun loadGoogleRootSpkis(context: Context): Set<String> {
+        val out = PINNED_GOOGLE_SPKI_SHA256.toMutableSet()
+        val cacheFile = File(context.cacheDir, "google_attestation_roots.json")
+        val jsonText = fetchWithCache(GOOGLE_ROOTS_URL, cacheFile, ROOTS_CACHE_MS) ?: return out
+        runCatching {
+            val arr = JSONArray(jsonText)
+            val cf = CertificateFactory.getInstance("X.509")
+            for (i in 0 until arr.length()) {
+                val pem = arr.optString(i)
+                if (pem.contains("BEGIN CERTIFICATE")) {
+                    val cert = cf.generateCertificate(ByteArrayInputStream(pem.toByteArray(Charsets.UTF_8))) as X509Certificate
+                    out.add(sha256Hex(cert.publicKey.encoded))
+                }
+            }
+        }
+        return out
+    }
+
+    private fun checkGoogleCrl(context: Context, chain: List<X509Certificate>): Pair<CheckItem, Int> {
+        val cacheFile = File(context.cacheDir, "google_attestation_crl.json")
+        val jsonText = fetchWithCache(GOOGLE_CRL_URL, cacheFile, CRL_CACHE_MS)
+            ?: return CheckItem(
+                "Google Keybox CRL",
+                CheckStatus.INFO,
+                "Offline",
+                "Could not reach android.googleapis.com/attestation/status — treated neutrally while offline."
+            ) to 0
+
+        return runCatching {
+            val entries = JSONObject(jsonText).optJSONObject("entries")
+                ?: return CheckItem("Google Keybox CRL", CheckStatus.INFO, "Unavailable", "Unexpected CRL format.") to 0
+            for (cert in chain) {
+                val serialHex = cert.serialNumber.toString(16).lowercase()
+                val hit = entries.optJSONObject(serialHex)
+                if (hit != null) {
+                    val status = hit.optString("status", "REVOKED")
+                    val reason = hit.optString("reason", "KEY_COMPROMISE")
+                    return CheckItem(
+                        "Google Keybox CRL",
+                        CheckStatus.ERROR,
+                        status,
+                        "Certificate serial $serialHex is marked $status ($reason) in Google's live CRL — revoked keybox detected."
+                    ) to 55
+                }
+            }
+            CheckItem(
+                "Google Keybox CRL",
+                CheckStatus.OK,
+                "Clean",
+                "None of the ${chain.size} chain serials appear in Google's live CRL (${entries.length()} revoked/suspended entries)."
+            ) to 0
+        }.getOrElse {
+            CheckItem("Google Keybox CRL", CheckStatus.INFO, "Offline", "Failed to parse live CRL JSON.") to 0
+        }
+    }
+
+    private fun fetchWithCache(urlStr: String, cacheFile: File, maxAgeMs: Long): String? {
+        if (cacheFile.exists() && (System.currentTimeMillis() - cacheFile.lastModified()) < maxAgeMs) {
+            return runCatching { cacheFile.readText() }.getOrNull()
+        }
+        val fetched = runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 5500
+            }
+            val code = conn.responseCode
+            val body = if (code == 200) conn.inputStream.bufferedReader().readText() else null
+            conn.disconnect()
+            body
+        }.getOrNull()
+        if (!fetched.isNullOrBlank()) {
+            runCatching { cacheFile.writeText(fetched) }
+            return fetched
+        }
+        // Fallback to stale cache if offline
+        return if (cacheFile.exists()) runCatching { cacheFile.readText() }.getOrNull() else null
     }
 
     private fun postAttestation(
@@ -274,60 +541,115 @@ object Phase3Attestation {
         val code = conn.responseCode
         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.readText().orEmpty()
+        conn.disconnect()
         if (code in 200..299) {
             val json = JSONObject(body)
             val ok = json.optBoolean("valid", false)
             val msg = json.optString("reason", "Server returned valid=$ok")
-            if (ok) {
-                CheckItem("Server CA & Live CRL", CheckStatus.OK, "Verified", msg) to 0
-            } else {
-                CheckItem("Server CA & Live CRL", CheckStatus.ERROR, "Rejected", msg) to 45
-            }
+            if (ok) CheckItem("Custom Server Verify", CheckStatus.OK, "Verified", msg) to 0
+            else CheckItem("Custom Server Verify", CheckStatus.ERROR, "Rejected", msg) to 45
         } else {
-            CheckItem("Server CA & Live CRL", CheckStatus.WARN, "HTTP $code", "Server returned status $code.") to 10
+            CheckItem("Custom Server Verify", CheckStatus.WARN, "HTTP $code", "Server returned status $code.") to 10
         }
     }.getOrElse {
-        CheckItem("Server CA & Live CRL", CheckStatus.WARN, "Offline", "Could not reach server: ${it.message?.take(60)}.") to 8
+        CheckItem("Custom Server Verify", CheckStatus.WARN, "Offline", "Could not reach server: ${it.message?.take(60)}.") to 8
     }
+
+    @Suppress("DEPRECATION")
+    private fun currentAppCertSha256(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val sig = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners?.firstOrNull()
+        } else {
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                .signatures?.firstOrNull()
+        }
+        sig?.toByteArray()?.let { sha256Hex(it) }
+    }.getOrNull()
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun bytesToHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
 
     private data class KeyDesc(
         val securityLevel: Int = -1,
+        val challenge: ByteArray? = null,
         val deviceLocked: Boolean? = null,
-        val verifiedBootState: Int = -1
+        val verifiedBootState: Int = -1,
+        val verifiedBootHashHex: String? = null,
+        val osPatchLevel: Int? = null,
+        val vendorPatchLevel: Int? = null,
+        val bootPatchLevel: Int? = null,
+        val appPackages: List<String> = emptyList(),
+        val appSigDigestsHex: Set<String> = emptySet()
     )
 
-    // Minimal DER reader for KeyDescription (attestationSecurityLevel + teeEnforced tag 704 RootOfTrust)
+    // Full ASN.1 DER reader for Android KeyDescription (tags 704, 706, 709, 718, 719)
     private fun parseKeyDescription(extBytes: ByteArray?): KeyDesc {
         if (extBytes == null || extBytes.isEmpty()) return KeyDesc()
         return runCatching {
             val outer = Der.read(extBytes, 0) ?: return KeyDesc()
-            if (outer.tag != 0x04) return KeyDesc() // OCTET STRING wrapper
+            if (outer.tag != 0x04) return KeyDesc()
             val seq = Der.read(outer.value, 0) ?: return KeyDesc()
-            if (seq.tag != 0x30) return KeyDesc() // KeyDescription SEQUENCE
+            if (seq.tag != 0x30) return KeyDesc()
             val elems = Der.children(seq.value)
             val secLevel = if (elems.size > 1) Der.intVal(elems[1].value) else -1
+            val challenge = if (elems.size > 4 && elems[4].tag == 0x04) elems[4].value else null
+
             var locked: Boolean? = null
             var bootState = -1
-            // Check both teeEnforced [7] and softwareEnforced [6] for RootOfTrust tag [704]
+            var bootHashHex: String? = null
+            var osPatch: Int? = null
+            var vendorPatch: Int? = null
+            var bootPatch: Int? = null
+            val appPkgs = mutableListOf<String>()
+            val appSigs = mutableSetOf<String>()
+
             for (idx in listOf(7, 6)) {
-                if (locked != null) break
-                if (elems.size > idx && elems[idx].tag == 0x30) {
-                    for (entry in Der.children(elems[idx].value)) {
-                        if (entry.tagNum == 704 && entry.constructed) {
-                            val rotSeq = Der.read(entry.value, 0)
-                            if (rotSeq != null && rotSeq.tag == 0x30) {
-                                val rc = Der.children(rotSeq.value)
-                                if (rc.size >= 3) {
-                                    locked = rc[1].value.firstOrNull()?.let { it != 0.toByte() }
-                                    bootState = Der.intVal(rc[2].value)
-                                    break
+                if (elems.size <= idx || elems[idx].tag != 0x30) continue
+                for (entry in Der.children(elems[idx].value)) {
+                    if (!entry.constructed) continue
+                    val inner = Der.read(entry.value, 0) ?: continue
+                    when (entry.tagNum) {
+                        704 -> if (locked == null && inner.tag == 0x30) {
+                            val rc = Der.children(inner.value)
+                            if (rc.size >= 3) {
+                                locked = rc[1].value.firstOrNull()?.let { it != 0.toByte() }
+                                bootState = Der.intVal(rc[2].value)
+                                if (rc.size >= 4 && rc[3].tag == 0x04) {
+                                    bootHashHex = bytesToHex(rc[3].value)
+                                }
+                            }
+                        }
+                        706 -> if (osPatch == null) osPatch = Der.intVal(inner.value)
+                        718 -> if (vendorPatch == null) vendorPatch = Der.intVal(inner.value)
+                        719 -> if (bootPatch == null) bootPatch = Der.intVal(inner.value)
+                        709 -> if (inner.tag == 0x04 && appPkgs.isEmpty()) {
+                            val appSeq = Der.read(inner.value, 0)
+                            if (appSeq != null && appSeq.tag == 0x30) {
+                                val ac = Der.children(appSeq.value)
+                                if (ac.isNotEmpty() && ac[0].tag == 0x31) {
+                                    for (pi in Der.children(ac[0].value)) {
+                                        val pic = Der.children(pi.value)
+                                        if (pic.isNotEmpty() && pic[0].tag == 0x04) {
+                                            appPkgs.add(String(pic[0].value, Charsets.UTF_8))
+                                        }
+                                    }
+                                }
+                                if (ac.size > 1 && ac[1].tag == 0x31) {
+                                    for (dg in Der.children(ac[1].value)) {
+                                        if (dg.tag == 0x04) appSigs.add(bytesToHex(dg.value))
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            KeyDesc(secLevel, locked, bootState)
+            KeyDesc(secLevel, challenge, locked, bootState, bootHashHex, osPatch, vendorPatch, bootPatch, appPkgs, appSigs)
         }.getOrDefault(KeyDesc())
     }
 
