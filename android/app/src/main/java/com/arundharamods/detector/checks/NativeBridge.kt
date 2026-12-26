@@ -12,6 +12,7 @@ object NativeBridge {
     external fun scanMaps(): String
     external fun scanMounts(): String
     external fun probeKernelAndProps(): String
+    external fun probeRuntimeIntegrity(): String
 
     fun parseKv(raw: String): Map<String, String> =
         raw.lineSequence()
