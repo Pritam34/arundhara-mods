@@ -174,7 +174,9 @@ std::string scan_maps_raw() {
         "lsposed", "edxp", "xposed", "lsplant", "jingmatrix", "zygisk_vector",
         "magisk", "frida", "linjector", "gadget", "substrate",
         "dobby", "shadowhook", "bytehook", "yahfa",
-        "finasu", "uksu", "brene", "susdock", "susfs",
+        "finasu", "uksu", "yukisu", "yukizygisk", "nyazygisk", "kazesu",
+        "originsu", "resukisu", "bakasu", "sukisu", "wildksu", "folkpatch",
+        "folkzygisk", "me.yuki.aster", "brene", "susdock", "susfs",
         "oh_my_keymint", "ohmykeymint", "trickystore", "hma_oss"
     };
 
@@ -226,8 +228,10 @@ std::string scan_mounts_raw() {
     std::vector<std::string> hits;
 
     const char* bad_tokens[] = {
-        "magisk", "kernelsu", "uksu", "finasu", "ksu", "apatch",
-        "susfs", "brene", "susdock", "zygisk", "rezygisk", "brezygisk",
+        "magisk", "kernelsu", "uksu", "yukisu", "kazesu", "originsu",
+        "resukisu", "bakasu", "sukisu", "wildksu", "finasu", "folkpatch",
+        "ksu", "apatch", "susfs", "brene", "susdock", "zygisk", "rezygisk",
+        "brezygisk", "yukizygisk", "nyazygisk", "folkzygisk",
         "worker", "debug_ramdisk", "shamiko", "modules", "oh_my_keymint", "trickystore"
     };
     const char* sys_paths[] = {" /system ", " /vendor ", " /product ", " /system_ext ", " /apex/"};
