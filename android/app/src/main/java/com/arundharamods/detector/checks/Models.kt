@@ -5,9 +5,9 @@ enum class CheckStatus { OK, WARN, ERROR, INFO }
 enum class PhaseState { IDLE, SCANNING, DONE }
 
 enum class DesignStyle(val label: String, val desc: String) {
-    HYPEROS("HyperOS", "Your extracted #FF2E79 / #FF5734 raised-edge default palette with espresso depth."),
-    HYBRID("Hybrid", "HyperOS rose structure blended with Material You softer tonal surfaces."),
-    MATERIAL("Material You", "Android 12+ wallpaper colors or pick any dynamic seed below.")
+    CALM("Calm", "Minimal flat hairlines, matte neutral surfaces, and one restrained accent."),
+    HYPEROS("Soft Glass", "Slightly softer tinted surfaces with rounded 22dp geometry."),
+    MATERIAL("Material You", "Android 12+ wallpaper colors or pick any calm preset below.")
 }
 
 enum class PalettePreset(
@@ -21,10 +21,10 @@ enum class PalettePreset(
     val darkBg: Long,
     val lightBg: Long
 ) {
-    ROSE("BGMI Rose (Default)", 0xFFFF2E79, 0xFFFF5734, 0xFFC41153, 0xFF5A1822, 0xFF18060C, 0xFFFFEAF0, 0xFF17060B, 0xFFFFF0F4),
-    INDIGO("Electric Indigo", 0xFF4F46E5, 0xFF06B6D4, 0xFF3730A3, 0xFF1E1B4B, 0xFF0C1018, 0xFFF3F5F4, 0xFF070B18, 0xFFEEF2FF),
-    EMERALD("Cyber Emerald", 0xFF059669, 0xFF14B8A6, 0xFF047857, 0xFF064E3B, 0xFF071411, 0xFFECFDF5, 0xFF05120E, 0xFFECFDF5),
-    VIOLET("Royal Violet", 0xFF7C3AED, 0xFFEC4899, 0xFF6D28D9, 0xFF3B0764, 0xFF12081C, 0xFFFAF5FF, 0xFF0D0618, 0xFFF5F3FF)
+    ROSE("Rose Pink (Default)", 0xFFE05A84, 0xFFEA7B9E, 0xFFB83E66, 0xFF3A1E29, 0xFF171115, 0xFFF2E6EA, 0xFF110D10, 0xFFFBF5F7),
+    SLATE("Slate", 0xFF5A8DEE, 0xFF7FA6F2, 0xFF3A67C2, 0xFF1F2A3A, 0xFF12161C, 0xFFE5EAF0, 0xFF0C0F14, 0xFFF4F6F9),
+    SAGE("Sage", 0xFF3FA382, 0xFF63BA9C, 0xFF2B7A60, 0xFF1C2D27, 0xFF101614, 0xFFE3EEEA, 0xFF0B100E, 0xFFF2F6F4),
+    MONO("Monochrome", 0xFFB8C1CC, 0xFFD6DCE4, 0xFF6F7A87, 0xFF242930, 0xFF111316, 0xFFE8ECEF, 0xFF0B0C0E, 0xFFF5F6F7)
 }
 
 enum class BearMood { IDLE, SCAN, OK, WARN, ERR }
