@@ -181,6 +181,7 @@ object LogStore {
         sb.appendLine("==============================================")
         sb.appendLine("  ARUNDHARA MODS — DIAGNOSTIC LOG BUNDLE")
         sb.appendLine("  App Version : v${UpdateChecker.currentVersion(context)}")
+        sb.appendLine("  Contact     : Telegram @arundhara (https://t.me/arundhara)")
         sb.appendLine("  Device      : ${Build.BRAND} ${Build.MODEL} (${Build.DEVICE})")
         sb.appendLine("  Android     : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Patch ${Build.VERSION.SECURITY_PATCH}")
         sb.appendLine("  SoC / HW    : ${Phase3Attestation.detectedSocLabel()} / ${Build.HARDWARE} · MTK=${Phase3Attestation.isMediaTekDevice()}")
