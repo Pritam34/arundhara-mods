@@ -1,9 +1,12 @@
 package com.arundharamods.detector.checks
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
@@ -112,6 +115,18 @@ object Phase1Checker {
         } else emptySet()
         val knownVisiblePkgs = pkgs + pkgsUninst + staticLibs
 
+        // Cross-check LauncherApps & AppWidgetManager (catches HMA-OSS filtering PackageManager after cache warm-up!)
+        val launcherAppsPkgs: Set<String> = runCatching {
+            val la = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+            la?.getActivityList(null, Process.myUserHandle())?.map { it.componentName.packageName }?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
+        val widgetPkgs: Set<String> = runCatching {
+            AppWidgetManager.getInstance(context).installedProviders?.map { it.provider.packageName }?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
+        val sideChannelLeaks = ((launcherAppsPkgs + widgetPkgs) - knownVisiblePkgs)
+            .filterNot { it.startsWith("com.google.android.trichromelibrary") }
+            .toSet()
+
         // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
         val uidLeaks = mutableSetOf<String>()
         for (uid in 10000..10450) {
@@ -134,6 +149,18 @@ object Phase1Checker {
         val missingInApps = (launchers - apps).size
         val listLatencyMs = (t1 - t0) / 1_000_000.0
         when {
+            sideChannelLeaks.isNotEmpty() -> {
+                penalty += 44
+                val preview = sideChannelLeaks.take(4).joinToString(", ")
+                items.add(
+                    CheckItem(
+                        "App-List & HMA Check",
+                        CheckStatus.ERROR,
+                        "HMA Leak",
+                        "LauncherApps/AppWidgetManager exposed ${sideChannelLeaks.size} package(s) hidden from PackageManager: $preview."
+                    )
+                )
+            }
             uidLeaks.isNotEmpty() -> {
                 penalty += 42
                 val preview = uidLeaks.take(4).joinToString(", ")
