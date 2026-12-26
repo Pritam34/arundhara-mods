@@ -29,20 +29,33 @@ object Phase2Checker {
             )
             penalty += 15
         } else {
-            // 1. Direct ARM64 svc #0 syscall vs libc consistency
+            // 1. Multi-syscall (faccessat / faccessat2 / newfstatat / openat O_PATH) + errno + libc prologue
             val sc = NativeBridge.parseKv(NativeBridge.probeDirectSyscalls())
             val rawFound = sc["raw_found"]?.toIntOrNull() ?: 0
             val mismatch = sc["mismatch"]?.toIntOrNull() ?: 0
+            val errnoMismatch = sc["errno_mismatch"]?.toIntOrNull() ?: 0
+            val libcHooks = sc["libc_hooks"].orEmpty()
             val arch = sc["arch"] ?: "syscall"
             when {
-                mismatch > 0 -> {
-                    penalty += 45
+                libcHooks.isNotBlank() -> {
+                    penalty += 52
                     items.add(
                         CheckItem(
-                            "Direct Syscall vs libc",
+                            "Multi-Syscall & Hooks",
                             CheckStatus.ERROR,
-                            "Hooked",
-                            "[$arch] Direct syscall disagreed with libc access() on ${sc["mismatch_paths"]}."
+                            "libc Hooked",
+                            "[$arch] ARM64 branch trampoline detected at prologue of: $libcHooks."
+                        )
+                    )
+                }
+                mismatch > 0 -> {
+                    penalty += 48
+                    items.add(
+                        CheckItem(
+                            "Multi-Syscall & Hooks",
+                            CheckStatus.ERROR,
+                            "Diverged",
+                            "[$arch] Raw syscalls disagreed on existence with libc/stat/openat: ${sc["mismatch_paths"]}."
                         )
                     )
                 }
@@ -50,33 +63,44 @@ object Phase2Checker {
                     penalty += 50
                     items.add(
                         CheckItem(
-                            "Direct Syscall vs libc",
+                            "Multi-Syscall & Hooks",
                             CheckStatus.ERROR,
                             "Root Paths",
-                            "[$arch] Direct kernel probe found: ${sc["raw_paths"]}."
+                            "[$arch] Direct kernel probe exposed: ${sc["raw_paths"]}."
+                        )
+                    )
+                }
+                errnoMismatch > 0 -> {
+                    penalty += 38
+                    items.add(
+                        CheckItem(
+                            "Multi-Syscall & Hooks",
+                            CheckStatus.ERROR,
+                            "errno Diff",
+                            "[$arch] EACCES vs ENOENT contradiction across syscalls (tracepoint/SUSFS redirect signature): ${sc["errno_paths"]}."
                         )
                     )
                 }
                 else -> {
                     items.add(
                         CheckItem(
-                            "Direct Syscall vs libc",
+                            "Multi-Syscall & Hooks",
                             CheckStatus.OK,
                             "Match",
-                            "[$arch] Raw kernel faccessat agrees with libc across 10 sensitive paths."
+                            "[$arch] faccessat, newfstatat, openat(O_PATH), and libc prologues all agree across 16 paths."
                         )
                     )
                 }
             }
 
-            // 2. isolatedProcess MountInfo check (falls back to in-process if bind times out)
+            // 2. isolatedProcess MountInfo (tokens + SUSFS dangling parent_id + dup_sys + st_dev mismatch)
             val isoRaw = withTimeoutOrNull(2200L) { queryIsolatedMounts(context) }
             val mountRaw = isoRaw ?: NativeBridge.scanMounts()
             val srcTag = if (isoRaw != null) "isolatedProcess" else "in-process"
             if (mountRaw == "unreadable") {
                 items.add(
                     CheckItem(
-                        "isolatedProcess MountInfo",
+                        "Mount Namespace",
                         CheckStatus.INFO,
                         "Restricted",
                         "Kernel blocked mountinfo read from $srcTag."
@@ -86,16 +110,30 @@ object Phase2Checker {
                 val mv = NativeBridge.parseSemicolonKv(mountRaw)
                 val susp = mv["suspicious"]?.toIntOrNull() ?: 0
                 val ovl = mv["overlay_sys"]?.toIntOrNull() ?: 0
+                val orphan = mv["orphan_parents"]?.toIntOrNull() ?: 0
+                val dupSys = mv["dup_sys"]?.toIntOrNull() ?: 0
+                val devMm = mv["dev_mismatch"]?.toIntOrNull() ?: 0
                 val hits = mv["hits"].orEmpty()
                 when {
-                    susp > 0 -> {
-                        penalty += 42
+                    susp > 0 || devMm > 0 -> {
+                        penalty += 45
                         items.add(
                             CheckItem(
-                                "isolatedProcess MountInfo",
+                                "Mount Namespace",
                                 CheckStatus.ERROR,
                                 "Anomaly",
-                                "[$srcTag] Detected $susp suspicious mount token(s): $hits (overlay_sys=$ovl)."
+                                "[$srcTag] Suspicious mounts=$susp, dev_mismatch=$devMm, hits=$hits (overlay=$ovl, orphan_parent=$orphan)."
+                            )
+                        )
+                    }
+                    orphan > 0 || dupSys > 0 -> {
+                        penalty += 28
+                        items.add(
+                            CheckItem(
+                                "Mount Namespace",
+                                CheckStatus.WARN,
+                                "Inconsistent",
+                                "[$srcTag] mountinfo chain anomaly (orphan_parent=$orphan, dup_sys=$dupSys) — possible SUSFS line filtering."
                             )
                         )
                     }
@@ -103,32 +141,38 @@ object Phase2Checker {
                         penalty += 22
                         items.add(
                             CheckItem(
-                                "isolatedProcess MountInfo",
+                                "Mount Namespace",
                                 CheckStatus.WARN,
                                 "OverlayFS",
-                                "[$srcTag] Found $ovl overlay mount(s) over system/vendor/product partitions."
+                                "[$srcTag] Found $ovl overlay mount(s) over system/vendor/product/APEX partitions."
                             )
                         )
                     }
                     else -> {
                         items.add(
                             CheckItem(
-                                "isolatedProcess MountInfo",
+                                "Mount Namespace",
                                 CheckStatus.OK,
                                 "Clean",
-                                "[$srcTag] No magisk, KSU, APatch, or shadow overlay leaks visible."
+                                "[$srcTag] Mount table, parent-ID chain, and st_dev checks look clean."
                             )
                         )
                     }
                 }
             }
 
-            // 3. Zygisk & Memory Maps
+            // 3. Memory Maps, smaps Private_Dirty (defeats BreZygisk CSOLoader/unmapping), threads & TracerPid
             val mpRaw = NativeBridge.scanMaps()
+            val rt = NativeBridge.parseKv(NativeBridge.probeRuntimeIntegrity())
+            val dirtyKb = rt["dirty_exec_kb"]?.toIntOrNull() ?: 0
+            val dirtyLibs = rt["dirty_libs"].orEmpty()
+            val badThreads = rt["bad_threads"].orEmpty()
+            val tracerPid = rt["tracer_pid"]?.toIntOrNull() ?: 0
+
             if (mpRaw == "unreadable") {
                 items.add(
                     CheckItem(
-                        "Zygisk & Memory Maps",
+                        "Memory, Hooks & Threads",
                         CheckStatus.INFO,
                         "Restricted",
                         "Could not read /proc/self/maps."
@@ -140,22 +184,48 @@ object Phase2Checker {
                 val memfd = mp["memfd_exec"]?.toIntOrNull() ?: 0
                 val hits = mp["hits"].orEmpty()
                 when {
-                    hits.isNotBlank() -> {
-                        penalty += 45
+                    hits.isNotBlank() || badThreads.isNotBlank() -> {
+                        penalty += 48
+                        val parts = buildList {
+                            if (hits.isNotBlank()) add("maps=[$hits]")
+                            if (badThreads.isNotBlank()) add("threads=[$badThreads]")
+                        }
                         items.add(
                             CheckItem(
-                                "Zygisk & Memory Maps",
+                                "Memory, Hooks & Threads",
                                 CheckStatus.ERROR,
                                 "Injected",
-                                "Suspicious library/mapping token(s) in process maps: $hits (rwx_anon=$rwx, memfd=$memfd)."
+                                "${parts.joinToString(" · ")} (rwx=$rwx, memfd=$memfd, dirty=${dirtyKb}kB)."
+                            )
+                        )
+                    }
+                    dirtyKb > 0 -> {
+                        penalty += 34
+                        items.add(
+                            CheckItem(
+                                "Memory, Hooks & Threads",
+                                CheckStatus.ERROR,
+                                "Dirty Code",
+                                "Executable read-only code pages modified via COW ($dirtyKb kB: $dirtyLibs) — inline hook signature (LSPlant/Dobby/Vector/BreZygisk)."
+                            )
+                        )
+                    }
+                    tracerPid != 0 -> {
+                        penalty += 35
+                        items.add(
+                            CheckItem(
+                                "Memory, Hooks & Threads",
+                                CheckStatus.ERROR,
+                                "Traced",
+                                "Non-zero TracerPid=$tracerPid in /proc/self/status."
                             )
                         )
                     }
                     memfd > 0 || rwx > 3 -> {
-                        penalty += 24
+                        penalty += 22
                         items.add(
                             CheckItem(
-                                "Zygisk & Memory Maps",
+                                "Memory, Hooks & Threads",
                                 CheckStatus.WARN,
                                 "Suspicious",
                                 "Found anonymous rwxp=$rwx, non-JIT executable memfd=$memfd."
@@ -165,30 +235,37 @@ object Phase2Checker {
                     else -> {
                         items.add(
                             CheckItem(
-                                "Zygisk & Memory Maps",
+                                "Memory, Hooks & Threads",
                                 CheckStatus.OK,
                                 "Clean",
-                                "No injected Zygisk, Frida, LSPosed, or abnormal memfd mappings detected."
+                                "No Zygisk/ReZygisk/Vector/Frida tokens, dirty code pages, bad threads, or TracerPid."
                             )
                         )
                     }
                 }
             }
 
-            // 4. Kernel, SELinux, SuSFS, KSU prctl & Custom ROM / Spoofed Boot Props
+            // 4. Kernel, SELinux, SuSFS, KSU/FinaSU/UKSU prctl & uname spoof cross-check
             val kp = NativeBridge.parseKv(NativeBridge.probeKernelAndProps())
             val selinux = kp["selinux"].orEmpty()
             val ktags = kp["kernel_tags"].orEmpty()
-            val officialBuilder = kp["official_kernel_builder"] == "1"
+            val builderStatus = kp["builder_status"]?.toIntOrNull() ?: 0
+            val procReadable = kp["proc_readable"] == "1"
+            val unameMismatchProp = kp["uname_prop_mismatch"] == "1"
             val ksuPrctlHit = kp["ksu_prctl_hit"] == "1"
             val ksuPrctlVer = kp["ksu_prctl_ver"].orEmpty()
             val romProps = kp["custom_rom_props"].orEmpty()
             val vbs = kp["verified_boot_state"].orEmpty()
             val locked = kp["flash_locked"].orEmpty()
             val vbState = kp["vbmeta_state"].orEmpty()
+            val warrantyBit = kp["warranty_bit"].orEmpty()
+            val debuggable = kp["debuggable"].orEmpty()
+            val secure = kp["secure"].orEmpty()
             val buildTags = kp["build_tags"].orEmpty()
             val vbDigest = kp["vbmeta_digest"].orEmpty()
             val rel = kp["uname_rel"].orEmpty()
+            val roKernel = kp["ro_kernel_ver"].orEmpty()
+            val javaOsVer = runCatching { System.getProperty("os.version").orEmpty() }.getOrDefault("")
             val procVer = kp["proc_version"].orEmpty()
             val bUser = kp["build_user"].orEmpty()
             val bHost = kp["build_host"].orEmpty()
@@ -197,7 +274,7 @@ object Phase2Checker {
                 penalty += 55
                 items.add(
                     CheckItem(
-                        "KernelSU / SukiSU prctl",
+                        "KSU / FinaSU / UKSU",
                         CheckStatus.ERROR,
                         "Detected",
                         "Kernel responded to KSU magic prctl (0xDEADBEEF, ver=$ksuPrctlVer)."
@@ -206,10 +283,10 @@ object Phase2Checker {
             } else {
                 items.add(
                     CheckItem(
-                        "KernelSU / SukiSU prctl",
+                        "KSU / FinaSU / UKSU",
                         CheckStatus.OK,
                         "No Hook",
-                        "Kernel rejected KSU prctl probe (expected on stock or patched-prctl kernels)."
+                        "Legacy KSU prctl rejected (note: tracepoint syscall redirect / SUSFS can mask this from app UIDs)."
                     )
                 )
             }
@@ -222,13 +299,19 @@ object Phase2Checker {
                 penalty += 40
             }
             if (ktags.isNotBlank()) {
-                kIssues.add("custom kernel tags=$ktags")
+                kIssues.add("kernel tags=$ktags")
                 kSeverity = CheckStatus.ERROR
-                penalty += 40
-            } else if (!officialBuilder && rel.isNotBlank()) {
+                penalty += 42
+            } else if (builderStatus == 0 && rel.isNotBlank()) {
                 kIssues.add("non-OEM kernel builder")
                 if (kSeverity == CheckStatus.OK) kSeverity = CheckStatus.WARN
-                penalty += 22
+                penalty += 24
+            }
+            val javaUnameDiff = javaOsVer.isNotBlank() && rel.isNotBlank() && javaOsVer != rel
+            if (unameMismatchProp || javaUnameDiff) {
+                kIssues.add("uname mismatch (uname=$rel, os.version=$javaOsVer, ro.kernel=$roKernel)")
+                kSeverity = CheckStatus.ERROR
+                penalty += 38
             }
             if (vbs.equals("orange", true) || locked == "0") {
                 kIssues.add("bootState=${vbs.ifBlank { "?" }}, flash.locked=${locked.ifBlank { "?" }}")
@@ -241,62 +324,88 @@ object Phase2Checker {
                 penalty += 18
             }
             val digestShort = if (vbDigest.length >= 12) "${vbDigest.take(12)}…" else vbDigest.ifBlank { "hidden" }
+            val procNote = when {
+                procReadable -> procVer.take(90)
+                builderStatus == 2 -> "/proc/version hidden (GKI -ab uname unverified)"
+                else -> "/proc/version hidden"
+            }
             items.add(
                 CheckItem(
                     "Kernel, SELinux & vbmeta",
                     kSeverity,
                     when (kSeverity) {
-                        CheckStatus.OK -> if (selinux == "1") "Enforcing" else "Stock"
+                        CheckStatus.OK -> if (builderStatus == 2) "Unverified" else if (selinux == "1") "Enforcing" else "Stock"
                         CheckStatus.WARN -> "Custom"
                         else -> "Modified"
                     },
                     if (kIssues.isEmpty()) {
-                        "Kernel $rel · SELinux=${if (selinux == "1") "Enforcing" else selinux.ifBlank { "hidden" }} · vbmeta=$digestShort."
+                        "$rel · $procNote · vbmeta=$digestShort."
                     } else {
-                        "Flags: ${kIssues.joinToString(" · ")} · $procVer · vbmeta=$digestShort."
+                        "Flags: ${kIssues.joinToString(" · ")} · $procNote · vbmeta=$digestShort."
                     }
                 )
             )
 
-            // 5. Custom ROM & Spoofed Verified-Boot Prop Contradiction
+            // 5. Boot Prop & Custom ROM Spoof Contradictions
             val claimsLockedGreen = vbs.equals("green", true) && locked == "1" && vbState.equals("locked", true)
-            if (romProps.isNotBlank() && claimsLockedGreen) {
-                penalty += 48
-                items.add(
-                    CheckItem(
-                        "Boot Prop Spoof Check",
-                        CheckStatus.ERROR,
-                        "Spoofed",
-                        "Custom ROM props ($romProps, builder $bUser@$bHost) contradict ro.boot.verifiedbootstate=green / flash.locked=1 / vbmeta=locked — props appear spoofed."
+            val internalContradiction = (locked == "1" && vbState.equals("unlocked", true)) ||
+                (warrantyBit == "1" && locked == "1") ||
+                debuggable == "1" ||
+                secure == "0"
+            when {
+                internalContradiction -> {
+                    penalty += 48
+                    items.add(
+                        CheckItem(
+                            "Boot Prop Consistency",
+                            CheckStatus.ERROR,
+                            "Contradiction",
+                            "Contradictory boot props: locked=$locked, vbmeta=$vbState, warranty=$warrantyBit, debuggable=$debuggable, secure=$secure."
+                        )
                     )
-                )
-            } else if (romProps.isNotBlank()) {
-                penalty += 30
-                items.add(
-                    CheckItem(
-                        "Custom ROM Properties",
-                        CheckStatus.WARN,
-                        "Custom ROM",
-                        "Detected non-stock ROM props: $romProps (builder $bUser@$bHost)."
+                }
+                romProps.isNotBlank() && claimsLockedGreen -> {
+                    penalty += 48
+                    items.add(
+                        CheckItem(
+                            "Boot Prop Consistency",
+                            CheckStatus.ERROR,
+                            "Spoofed",
+                            "Custom ROM props ($romProps, builder $bUser@$bHost) contradict locked/green boot props."
+                        )
                     )
-                )
-            } else {
-                items.add(
-                    CheckItem(
-                        "Boot Prop Spoof Check",
-                        CheckStatus.OK,
-                        "Consistent",
-                        "No custom ROM property contradiction against ro.boot.*."
+                }
+                romProps.isNotBlank() -> {
+                    penalty += 30
+                    items.add(
+                        CheckItem(
+                            "Boot Prop Consistency",
+                            CheckStatus.WARN,
+                            "Custom ROM",
+                            "Detected non-stock ROM props: $romProps (builder $bUser@$bHost)."
+                        )
                     )
-                )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "Boot Prop Consistency",
+                            CheckStatus.OK,
+                            "Consistent",
+                            "No ro.boot.* or custom ROM property contradictions found."
+                        )
+                    )
+                }
             }
         }
 
-        // 5. Framework / LSPosed / Xposed Reflection & Stack Trace
+        // 6. Framework / LSPosed / Vector / JingMatrix / LSPlant Check
         val xposedClasses = listOf(
             "de.robv.android.xposed.XposedBridge",
             "de.robv.android.xposed.XposedHelpers",
             "org.lsposed.lspd.core.Main",
+            "org.matrix.vector.core.Main",
+            "io.github.jingmatrix.vector.VectorBridge",
             "io.github.libxposed.api.XposedInterface"
         )
         val foundClasses = xposedClasses.filter { cls ->
@@ -306,7 +415,10 @@ object Phase2Checker {
             Throwable().stackTrace.mapNotNull { it.className }
                 .filter { c ->
                     val l = c.lowercase()
-                    l.contains("xposed") || l.contains("lsposed") || l.contains("edxp") || l.contains("zygisk") || l.contains("frida")
+                    l.contains("xposed") || l.contains("lsposed") || l.contains("edxp") ||
+                        l.contains("zygisk") || l.contains("rezygisk") || l.contains("brezygisk") ||
+                        l.contains("frida") || l.contains("lsplant") || l.contains("jingmatrix") ||
+                        l.contains("vectorbridge")
                 }.distinct()
         }.getOrDefault(emptyList())
 
@@ -314,7 +426,7 @@ object Phase2Checker {
             penalty += 48
             items.add(
                 CheckItem(
-                    "Framework & LSPosed Check",
+                    "Framework & Vector Check",
                     CheckStatus.ERROR,
                     "Hook Found",
                     "Detected classes/frames: ${(foundClasses + stackHits).joinToString(", ")}."
@@ -323,16 +435,18 @@ object Phase2Checker {
         } else {
             items.add(
                 CheckItem(
-                    "Framework & LSPosed Check",
+                    "Framework & Vector Check",
                     CheckStatus.OK,
                     "Intact",
-                    "No XposedBridge, LSPosed, or Zygisk frames found in classloader or stack trace."
+                    "No Xposed, LSPosed, Vector, LSPlant, or Zygisk frames in classloader or stack trace."
                 )
             )
         }
 
         val score = (100 - penalty).coerceIn(5, 99)
-        val clean = penalty < 25 && items.none { it.status == CheckStatus.ERROR }
+        val clean = score >= 85 && items.none {
+            it.status == CheckStatus.ERROR || (it.status == CheckStatus.WARN && it.title.startsWith("Kernel"))
+        }
         return PhaseResult(score = score, clean = clean, items = items)
     }
 
