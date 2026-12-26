@@ -1,5 +1,6 @@
 package com.arundharamods.detector.checks
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
@@ -9,24 +10,45 @@ import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import android.view.inputmethod.InputMethodManager
 import java.io.File
 
 object Phase1Checker {
     private val KNOWN_ROOT_AND_HIDER_PKGS = listOf(
+        // Magisk & forks
         "com.topjohnwu.magisk" to "Magisk",
         "io.github.vvb2060.magisk" to "Magisk Alpha",
         "io.github.huskydg.magisk" to "Magisk Delta/Kitsune",
+        "io.github.huskydg.magisk.canary" to "Kitsune Canary",
+        "eu.chainfire.supersu" to "SuperSU",
+        // KernelSU & all verified community forks
         "me.weishu.kernelsu" to "KernelSU",
         "com.rifsxd.ksunext" to "KernelSU Next",
         "com.sukisu.ultra" to "SukiSU Ultra",
+        "com.sukisu.nova" to "SukiSU Nova",
         "io.github.shirkneko.sukisu" to "SukiSU",
+        "com.resukisu.resukisu" to "ReSukiSU",
         "com.resukisu.manager" to "ReSukiSU",
+        "org.bakasu.bakasu" to "BakaSU",
+        "me.yuki.fina" to "FinaSU",
         "com.finasu.manager" to "FinaSU",
         "org.finasu.manager" to "FinaSU",
-        "com.wildksu.manager" to "WildKSU",
+        "org.rouyashiki.yukisu" to "YukiSU",
+        "com.anatdx.yukisu" to "YukiSU",
+        "com.kazesu.manager" to "KazeSU",
+        "com.kazesu.manager.pr" to "KazeSU PR",
+        "com.twj.wksu" to "Wild KSU",
+        "com.wildksu.manager" to "Wild KSU",
+        "com.kowx712.supermanager" to "KowSU / SuperManager",
         "com.uksu.manager" to "UKSU",
+        // APatch / KernelPatch forks
         "me.bmax.apatch" to "APatch",
+        "me.garfieldhan.apatch.next" to "APatch Next",
+        "me.yuki.folk" to "FolkPatch",
         "com.folkpatch.manager" to "FolkPatch",
+        "me.yuki.aster" to "Aster",
+        // Xposed / LSPosed / Vector / TaiChi / App Hiders / Stealth Companions
         "com.tsng.hidemyapplist" to "Hide My Applist",
         "org.frknkrc44.hma_oss" to "HMA-OSS",
         "org.lsposed.manager" to "LSPosed Manager",
@@ -35,7 +57,7 @@ object Phase1Checker {
         "org.matrix.vector.manager" to "Vector Manager",
         "io.github.jingmatrix.vector" to "Vector Manager",
         "de.robv.android.xposed.installer" to "Xposed Installer",
-        "eu.chainfire.supersu" to "SuperSU",
+        "me.weishu.exp" to "TaiChi / VirtualXposed",
         "com.nix24.susdock" to "SusDock",
         "io.github.jamesclef.omk" to "Oh My Keymint"
     )
@@ -128,8 +150,13 @@ object Phase1Checker {
             .toSet()
 
         // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
+        // Covers UID 2000 (com.android.shell) plus user app range 10000..11200
         val uidLeaks = mutableSetOf<String>()
-        for (uid in 10000..10450) {
+        val shellUidPkgs = runCatching { pm.getPackagesForUid(2000)?.toList().orEmpty() }.getOrDefault(emptyList())
+        for (p in shellUidPkgs) {
+            if (p.isNotBlank() && pkgs.size > 40 && !knownVisiblePkgs.contains(p)) uidLeaks.add(p)
+        }
+        for (uid in 10000..11200) {
             val arr = runCatching { pm.getPackagesForUid(uid) }.getOrNull() ?: continue
             for (p in arr) {
                 if (p.isBlank() || knownVisiblePkgs.contains(p)) continue
@@ -139,9 +166,21 @@ object Phase1Checker {
             }
         }
 
+        // Core system package check: com.android.shell (UID 2000) is always visible on stock Android
+        // HMA-OSS presets/blacklists often hide it alongside root managers.
+        val shellHidden = pkgs.size > 40 && !pkgs.contains("com.android.shell")
+
         // Differential latency: baseline nonexistent package vs target root/hider package queries
         val baseNs = medianQueryNs(pm, "com.zzz.arundhara.nonexistent.x91")
-        val targetPkgs = listOf("com.topjohnwu.magisk", "org.frknkrc44.hma_oss", "bin.mt.plus", "me.weishu.kernelsu")
+        val targetPkgs = listOf(
+            "com.topjohnwu.magisk",
+            "org.frknkrc44.hma_oss",
+            "me.yuki.fina",
+            "com.android.shell",
+            "bin.mt.plus",
+            "com.valhalla.thor",
+            "me.weishu.kernelsu"
+        )
         val worstTargetNs = targetPkgs.maxOfOrNull { medianQueryNs(pm, it) } ?: 0L
         val latencyRatio = if (baseNs > 0L) worstTargetNs.toDouble() / baseNs.toDouble() else 1.0
 
@@ -149,6 +188,17 @@ object Phase1Checker {
         val missingInApps = (launchers - apps).size
         val listLatencyMs = (t1 - t0) / 1_000_000.0
         when {
+            shellHidden -> {
+                penalty += 48
+                items.add(
+                    CheckItem(
+                        "App-List & HMA Check",
+                        CheckStatus.ERROR,
+                        "Shell Hidden",
+                        "Core system package com.android.shell (UID 2000) is missing from getInstalledPackages — strong HMA-OSS / app-hider signature."
+                    )
+                )
+            }
             sideChannelLeaks.isNotEmpty() -> {
                 penalty += 44
                 val preview = sideChannelLeaks.take(4).joinToString(", ")
@@ -312,7 +362,55 @@ object Phase1Checker {
             )
         }
 
-        // 6. Developer Options (Benign / INFO only)
+        // 6. Settings Spoof Cross-Check (catches HMA-OSS applySettingsPresets: accessibility / input_method)
+        val a11yLive = runCatching {
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)?.size ?: 0
+        }.getOrDefault(0)
+        val a11ySetting = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        }.getOrDefault("")
+        val imeLive = runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.size ?: 0
+        }.getOrDefault(0)
+        val imeSetting = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_INPUT_METHODS).orEmpty()
+        }.getOrDefault("")
+        val defaultImeSetting = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+        }.getOrDefault("")
+        val a11ySpoof = a11yLive > 0 && a11ySetting.isBlank()
+        val imeSpoof = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
+        when {
+            a11ySpoof || imeSpoof -> {
+                penalty += 34
+                val reasons = buildList {
+                    if (a11ySpoof) add("accessibility live=$a11yLive vs Settings blank")
+                    if (imeSpoof) add("IME live=$imeLive vs Settings blank")
+                }.joinToString("; ")
+                items.add(
+                    CheckItem(
+                        "Settings Integrity",
+                        CheckStatus.ERROR,
+                        "Spoofed",
+                        "Live system services contradict Settings.Secure ($reasons) — HMA-OSS settings preset signature."
+                    )
+                )
+            }
+            else -> {
+                items.add(
+                    CheckItem(
+                        "Settings Integrity",
+                        CheckStatus.OK,
+                        "Consistent",
+                        "Accessibility ($a11yLive) and IME ($imeLive) live lists match Settings.Secure."
+                    )
+                )
+            }
+        }
+
+        // 7. Developer Options (Benign / INFO only)
         val devOn = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
         }.getOrNull()
@@ -336,6 +434,7 @@ object Phase1Checker {
             "bin.mt.plus" to "MT Manager",
             "bin.mt.plus.canary" to "MT Manager Canary",
             "com.termux" to "Termux",
+            "com.valhalla.thor" to "Thor App Manager",
             "ru.sxbu.luckypatcher" to "Lucky Patcher",
             "com.chelpus.lackypatch" to "Lucky Patcher"
         ).filter { (pkg, _) -> pkgs.contains(pkg) }.map { it.second }
