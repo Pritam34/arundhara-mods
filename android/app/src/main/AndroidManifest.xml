@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Needed on Android 8+ for the native in-app APK updater -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Needed on Android 11+ to inspect installed apps for custom ROM overlays & renamed root/hider tools -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -53,5 +55,16 @@
             android:name=".checks.IsolatedProbeService"
             android:exported="false"
             android:isolatedProcess="true" />
+
+        <!-- Secure FileProvider strictly scoped to cache/updates/ for native in-app APK installation -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

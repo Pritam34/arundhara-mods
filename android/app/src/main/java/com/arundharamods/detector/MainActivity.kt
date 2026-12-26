@@ -87,6 +87,7 @@ import com.arundharamods.detector.checks.BearMood
 import com.arundharamods.detector.checks.CheckItem
 import com.arundharamods.detector.checks.CheckStatus
 import com.arundharamods.detector.checks.DesignStyle
+import com.arundharamods.detector.checks.DownloadState
 import com.arundharamods.detector.checks.LogStore
 import com.arundharamods.detector.checks.LogSummary
 import com.arundharamods.detector.checks.PalettePreset
@@ -161,7 +162,77 @@ fun ArundharaModsApp() {
     var logUploadStatus by remember { mutableStateOf<String?>(null) }
     var logUploadError by remember { mutableStateOf(false) }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var downloadState by remember { mutableStateOf<DownloadState>(DownloadState.Idle) }
+    var downloadCancelled by remember { mutableStateOf(false) }
+    var pendingInstallFile by remember { mutableStateOf<java.io.File?>(null) }
+    var needInstallPermNote by remember { mutableStateOf(false) }
     var showUpdatePopup by remember { mutableStateOf(false) }
+
+    val installPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val f = pendingInstallFile
+        if (f != null && UpdateChecker.canInstallPackages(context)) {
+            needInstallPermNote = false
+            UpdateChecker.installApk(context, f)
+        } else {
+            needInstallPermNote = true
+        }
+    }
+
+    fun triggerInstallOrPerm(file: java.io.File) {
+        pendingInstallFile = file
+        if (UpdateChecker.canInstallPackages(context)) {
+            needInstallPermNote = false
+            val res = UpdateChecker.installApk(context, file)
+            res.onFailure { err ->
+                downloadState = DownloadState.Error(err.message ?: "Could not open installer")
+            }
+        } else {
+            needInstallPermNote = true
+            runCatching {
+                val intent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+                installPermLauncher.launch(intent)
+            }.onFailure {
+                UpdateChecker.openInstallPermissionSettings(context)
+            }
+        }
+    }
+
+    fun startApkDownload(avail: UpdateState.Available) {
+        val url = avail.apkUrl
+        if (url.isNullOrBlank()) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(avail.url))) }
+            return
+        }
+        if (downloadState is DownloadState.Downloading) return
+        downloadCancelled = false
+        needInstallPermNote = false
+        downloadState = DownloadState.Downloading(0L, avail.apkSizeBytes)
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                UpdateChecker.downloadApk(
+                    context = context,
+                    apkUrl = url,
+                    expectedBytes = avail.apkSizeBytes,
+                    isCancelled = { downloadCancelled },
+                    onProgress = { read, total ->
+                        downloadState = DownloadState.Downloading(read, total)
+                    }
+                )
+            }
+            res.onSuccess { file ->
+                downloadState = DownloadState.Ready(file)
+                triggerInstallOrPerm(file)
+            }.onFailure { err ->
+                downloadState = if (downloadCancelled) DownloadState.Idle
+                else DownloadState.Error(err.message ?: "Download failed")
+            }
+        }
+    }
 
     fun refreshLogs() {
         logCount = LogStore.count(context)
@@ -827,22 +898,146 @@ fun ArundharaModsApp() {
 
         val available = updateState as? UpdateState.Available
         if (showUpdatePopup && available != null) {
+            val dl = downloadState
+            val isDownloading = dl is DownloadState.Downloading
+            val isReady = dl is DownloadState.Ready
+            val dlErr = (dl as? DownloadState.Error)?.message
+
             AlertDialog(
-                onDismissRequest = { showUpdatePopup = false },
+                onDismissRequest = {
+                    if (!isDownloading) showUpdatePopup = false
+                },
                 containerColor = colors.surfaceSolid,
-                title = { Text("Update Available · ${available.tag}", color = colors.text, fontWeight = FontWeight.SemiBold) },
-                text = { Text(available.notes, color = colors.muted, fontSize = 13.sp, lineHeight = 18.sp) },
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Update Available · ${available.tag}",
+                            color = colors.text,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (available.apkSizeBytes > 0L) {
+                            Text(
+                                text = "${available.apkName ?: "ArundharaMods.apk"} · ${UpdateChecker.formatBytes(available.apkSizeBytes)}",
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = available.notes,
+                            color = colors.muted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.5.sp,
+                            modifier = Modifier.verticalScroll(rememberScrollState()).weight(1f, fill = false)
+                        )
+
+                        if (isDownloading) {
+                            val d = dl as DownloadState.Downloading
+                            val frac = if (d.totalBytes > 0L) (d.bytesRead.toFloat() / d.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                            val pct = (frac * 100f).toInt()
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceSoft)
+                                        .border(1.dp, colors.border, CircleShape)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(if (frac < 0.02f) 0.02f else frac)
+                                            .height(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.seed)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${UpdateChecker.formatBytes(d.bytesRead)} / ${UpdateChecker.formatBytes(d.totalBytes)}",
+                                        color = colors.muted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        color = colors.seed,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else if (isReady) {
+                            Text(
+                                text = if (needInstallPermNote) {
+                                    "Allow \"Install unknown apps\" for Arundhara Mods, then tap Install Now."
+                                } else {
+                                    "Download complete & verified. Tap Install Now if the installer didn't open."
+                                },
+                                color = if (needInstallPermNote) colors.warn else colors.pass,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        } else if (!dlErr.isNullOrBlank()) {
+                            Text(
+                                text = dlErr,
+                                color = colors.err,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                },
                 confirmButton = {
-                    TextButton(onClick = {
-                        showUpdatePopup = false
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(available.url))) }
-                    }) {
-                        Text("View Release", color = colors.seed, fontWeight = FontWeight.SemiBold)
+                    when {
+                        isDownloading -> {
+                            TextButton(onClick = { downloadCancelled = true }) {
+                                Text("Cancel", color = colors.err, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        isReady -> {
+                            val readyFile = (dl as DownloadState.Ready).apkFile
+                            TextButton(onClick = { triggerInstallOrPerm(readyFile) }) {
+                                Text("Install Now", color = colors.seed, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        else -> {
+                            TextButton(onClick = { startApkDownload(available) }) {
+                                Text(
+                                    if (!available.apkUrl.isNullOrBlank()) "Download & Install" else "View Release",
+                                    color = colors.seed,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showUpdatePopup = false }) {
-                        Text("Later", color = colors.muted)
+                    if (!isDownloading) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (!available.apkUrl.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(available.url))) }
+                                }) {
+                                    Text("Web", color = colors.muted)
+                                }
+                            }
+                            TextButton(onClick = {
+                                showUpdatePopup = false
+                                if (dl is DownloadState.Error) downloadState = DownloadState.Idle
+                            }) {
+                                Text("Later", color = colors.muted)
+                            }
+                        }
                     }
                 }
             )

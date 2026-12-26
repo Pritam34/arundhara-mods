@@ -327,8 +327,19 @@ object Phase3Attestation {
             val vendorPatchYm = propVendorPatch.replace("-", "").take(6)
             val teeOsYm = parsed.osPatchLevel?.toString()?.take(6).orEmpty()
             val teeVendorYm = parsed.vendorPatchLevel?.toString()?.take(6).orEmpty()
+            val teeBootYm = parsed.bootPatchLevel?.toString()?.take(6).orEmpty()
             val patchMismatch = (teeOsYm.length == 6 && osPatchYm.length == 6 && teeOsYm != osPatchYm) ||
                 (teeVendorYm.length == 6 && vendorPatchYm.length == 6 && teeVendorYm != vendorPatchYm)
+            fun ymToMonths(ym: String): Int? = if (ym.length == 6) {
+                val y = ym.take(4).toIntOrNull() ?: return null
+                val m = ym.substring(4, 6).toIntOrNull() ?: return null
+                y * 12 + m
+            } else null
+            val bootGapMonths = run {
+                val oM = ymToMonths(teeOsYm)
+                val bM = ymToMonths(teeBootYm)
+                if (oM != null && bM != null) kotlin.math.abs(oM - bM) else 0
+            }
 
             when {
                 parsed.appPackages.isNotEmpty() && (!appIdPkgOk || !appIdSigOk) -> {
@@ -350,6 +361,17 @@ object Phase3Attestation {
                             CheckStatus.WARN,
                             "Patch Drift",
                             "TEE patch (os=${teeOsYm.ifBlank { "?" }}, vendor=${teeVendorYm.ifBlank { "?" }}) differs from OS props (os=$osPatchYm, vendor=$vendorPatchYm)."
+                        )
+                    )
+                }
+                bootGapMonths >= 6 -> {
+                    penalty += 18
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.WARN,
+                            "Boot Gap ${bootGapMonths}m",
+                            "TEE osPatch=$teeOsYm vs bootPatch=${parsed.bootPatchLevel} (${bootGapMonths}-month gap) — can indicate spoofed OS patch or unpatched boot/LKM image."
                         )
                     )
                 }

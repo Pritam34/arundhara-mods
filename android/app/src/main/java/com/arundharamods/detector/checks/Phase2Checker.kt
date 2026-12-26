@@ -34,8 +34,15 @@ object Phase2Checker {
             val rawFound = sc["raw_found"]?.toIntOrNull() ?: 0
             val mismatch = sc["mismatch"]?.toIntOrNull() ?: 0
             val errnoMismatch = sc["errno_mismatch"]?.toIntOrNull() ?: 0
+            val susPathHit = sc["sus_path_hit"] == "1"
+            val adbErr = sc["adb_errno"].orEmpty()
+            val sysErr = sc["sys_errno"].orEmpty()
+            val noneErr = sc["none_errno"].orEmpty()
+            val adbNs = sc["adb_ns"]?.toLongOrNull() ?: 0L
+            val noneNs = sc["none_ns"]?.toLongOrNull() ?: 0L
             val libcHooks = sc["libc_hooks"].orEmpty()
             val arch = sc["arch"] ?: "syscall"
+            val errnoMeta = "adb=[$adbErr] sys=[$sysErr] none=[$noneErr] (${adbNs}/${noneNs}ns)"
             when {
                 libcHooks.isNotBlank() -> {
                     penalty += 52
@@ -55,7 +62,7 @@ object Phase2Checker {
                             "Multi-Syscall & Hooks",
                             CheckStatus.ERROR,
                             "Diverged",
-                            "[$arch] Raw syscalls disagreed on existence with libc/stat/openat: ${sc["mismatch_paths"]}."
+                            "[$arch] Raw syscalls disagreed with libc/stat/openat: ${sc["mismatch_paths"]} · $errnoMeta."
                         )
                     )
                 }
@@ -70,6 +77,17 @@ object Phase2Checker {
                         )
                     )
                 }
+                susPathHit -> {
+                    penalty += 42
+                    items.add(
+                        CheckItem(
+                            "Multi-Syscall & Hooks",
+                            CheckStatus.ERROR,
+                            "sus_path?",
+                            "[$arch] /data/adb returned fake ENOENT or readlinkat divergence vs /data/system (SuSFS sus_path signature) · $errnoMeta."
+                        )
+                    )
+                }
                 errnoMismatch > 0 -> {
                     penalty += 38
                     items.add(
@@ -77,7 +95,7 @@ object Phase2Checker {
                             "Multi-Syscall & Hooks",
                             CheckStatus.ERROR,
                             "errno Diff",
-                            "[$arch] EACCES vs ENOENT contradiction across syscalls (tracepoint/SUSFS redirect signature): ${sc["errno_paths"]}."
+                            "[$arch] EACCES vs ENOENT contradiction across syscalls: ${sc["errno_paths"]} · $errnoMeta."
                         )
                     )
                 }
@@ -87,16 +105,21 @@ object Phase2Checker {
                             "Multi-Syscall & Hooks",
                             CheckStatus.OK,
                             "Match",
-                            "[$arch] faccessat, newfstatat, openat(O_PATH), and libc prologues all agree across 16 paths."
+                            "[$arch] faccessat, newfstatat, openat(O_PATH), readlinkat & libc prologues agree · $errnoMeta."
                         )
                     )
                 }
             }
 
-            // 2. isolatedProcess MountInfo (tokens + SUSFS dangling parent_id + dup_sys + st_dev mismatch)
+            // 2. isolatedProcess MountInfo vs in-process diff (tokens + SUSFS dangling parent_id + dup_sys + st_dev)
             val isoRaw = withTimeoutOrNull(2200L) { queryIsolatedMounts(context) }
-            val mountRaw = isoRaw ?: NativeBridge.scanMounts()
+            val appRaw = NativeBridge.scanMounts()
+            val mountRaw = isoRaw ?: appRaw
             val srcTag = if (isoRaw != null) "isolatedProcess" else "in-process"
+            val isoLines = isoRaw?.let { NativeBridge.parseSemicolonKv(it)["mount_lines"]?.toIntOrNull() }
+            val appLines = NativeBridge.parseSemicolonKv(appRaw)["mount_lines"]?.toIntOrNull()
+            val mountCountDiff = if (isoLines != null && appLines != null) kotlin.math.abs(isoLines - appLines) else 0
+            val countNote = if (isoLines != null && appLines != null) " · iso/app=$isoLines/$appLines" else ""
             if (mountRaw == "unreadable") {
                 items.add(
                     CheckItem(
@@ -122,18 +145,18 @@ object Phase2Checker {
                                 "Mount Namespace",
                                 CheckStatus.ERROR,
                                 "Anomaly",
-                                "[$srcTag] Suspicious mounts=$susp, dev_mismatch=$devMm, hits=$hits (overlay=$ovl, orphan_parent=$orphan)."
+                                "[$srcTag] Suspicious mounts=$susp, dev_mismatch=$devMm, hits=$hits (overlay=$ovl, orphan_parent=$orphan)$countNote."
                             )
                         )
                     }
-                    orphan > 0 || dupSys > 0 -> {
+                    orphan > 0 || dupSys > 0 || mountCountDiff >= 4 -> {
                         penalty += 28
                         items.add(
                             CheckItem(
                                 "Mount Namespace",
                                 CheckStatus.WARN,
                                 "Inconsistent",
-                                "[$srcTag] mountinfo chain anomaly (orphan_parent=$orphan, dup_sys=$dupSys) — possible SUSFS line filtering."
+                                "[$srcTag] mountinfo chain anomaly (orphan_parent=$orphan, dup_sys=$dupSys, diff=$mountCountDiff)$countNote — possible SUSFS mount hiding."
                             )
                         )
                     }
@@ -144,7 +167,7 @@ object Phase2Checker {
                                 "Mount Namespace",
                                 CheckStatus.WARN,
                                 "OverlayFS",
-                                "[$srcTag] Found $ovl overlay mount(s) over system/vendor/product/APEX partitions."
+                                "[$srcTag] Found $ovl overlay mount(s) over system/vendor/product/APEX partitions$countNote."
                             )
                         )
                     }
@@ -154,7 +177,7 @@ object Phase2Checker {
                                 "Mount Namespace",
                                 CheckStatus.OK,
                                 "Clean",
-                                "[$srcTag] Mount table, parent-ID chain, and st_dev checks look clean."
+                                "[$srcTag] Mount table, parent-ID chain, and st_dev checks clean$countNote."
                             )
                         )
                     }
@@ -164,6 +187,7 @@ object Phase2Checker {
             // 3. Memory Maps, smaps Private_Dirty (defeats BreZygisk CSOLoader/unmapping), threads & TracerPid
             val mpRaw = NativeBridge.scanMaps()
             val rt = NativeBridge.parseKv(NativeBridge.probeRuntimeIntegrity())
+            val smapsOk = rt["smaps_readable"] == "1"
             val dirtyKb = rt["dirty_exec_kb"]?.toIntOrNull() ?: 0
             val dirtyLibs = rt["dirty_libs"].orEmpty()
             val badThreads = rt["bad_threads"].orEmpty()
@@ -238,7 +262,7 @@ object Phase2Checker {
                                 "Memory, Hooks & Threads",
                                 CheckStatus.OK,
                                 "Clean",
-                                "No Zygisk/ReZygisk/Vector/Frida tokens, dirty code pages, bad threads, or TracerPid."
+                                "No Zygisk/ReZygisk/Vector/Frida tokens, dirty code pages, bad threads, or TracerPid (smaps_readable=$smapsOk)."
                             )
                         )
                     }
