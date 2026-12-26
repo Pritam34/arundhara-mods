@@ -284,13 +284,13 @@ object Phase3Attestation {
                     )
                 }
                 rotLocked == true && isMediaTek -> {
-                    penalty += 12
+                    val vbNote = if (teeVbHash.isNotBlank() && propVbDigest.isNotBlank()) " · vbmeta hash matched" else ""
                     items.add(
                         CheckItem(
                             "RootOfTrust vs vbmeta",
-                            CheckStatus.WARN,
-                            "EL3 Caveat",
-                            "TEE reports locked/$rotState matching ro.boot.* (caveat: unpatched MTK preloader/EL3 exploits can spoof before TEE boots)."
+                            CheckStatus.INFO,
+                            "Locked · MTK",
+                            "TEE reports locked/$rotState matching ro.boot.*$vbNote. Caveat: client apps cannot rule out unpatched MTK preloader/EL3 exploits."
                         )
                     )
                 }
@@ -411,13 +411,12 @@ object Phase3Attestation {
             isMediaTek -> {
                 items.add(
                     CheckItem(
-                        "Platform Risk (MTK)",
-                        CheckStatus.WARN,
-                        "MTK Review",
-                        "MediaTek ($socLabel, patch $propVendorPatch). Client apps cannot inspect lk/bl2_ext directly — pair with server checks."
+                        "Platform Info (MTK)",
+                        CheckStatus.INFO,
+                        socLabel,
+                        "MediaTek ($socLabel, patch $propVendorPatch). Client apps cannot inspect lk/bl2_ext directly — pair with server checks for full trust."
                     )
                 )
-                penalty += 8
             }
             isUnisoc -> {
                 items.add(

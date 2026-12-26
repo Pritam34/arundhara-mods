@@ -25,6 +25,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -142,9 +143,21 @@ fun ArundharaModsApp() {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("arundhara_prefs", Context.MODE_PRIVATE) }
 
+    val systemDark = isSystemInDarkTheme()
     var design by remember { mutableStateOf(DesignStyle.CALM) }
     var palette by remember { mutableStateOf(PalettePreset.ROSE) }
-    var dark by remember { mutableStateOf(prefs.getBoolean("dark_mode", true)) }
+    var themeMode by remember {
+        mutableStateOf(
+            prefs.getString("theme_mode", "system")
+                ?.takeIf { it == "system" || it == "dark" || it == "light" }
+                ?: "system"
+        )
+    }
+    val dark = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> systemDark
+    }
     var useWallpaperDynamic by remember { mutableStateOf(false) }
     var showMascot by remember { mutableStateOf(prefs.getBoolean("show_mascot", false)) }
     var showPhiOverlay by remember { mutableStateOf(false) }
@@ -658,9 +671,44 @@ fun ArundharaModsApp() {
                             }
                         }
 
-                        SettingSwitchRow("Dark Mode", dark, colors) {
-                            dark = it
-                            prefs.edit().putBoolean("dark_mode", it).apply()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Appearance",
+                                color = colors.muted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surfaceSoft)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
+                                    val selected = themeMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) colors.seed else Color.Transparent)
+                                            .clickable {
+                                                themeMode = mode
+                                                prefs.edit().putString("theme_mode", mode).apply()
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) onAccent(colors.seed) else colors.muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
                         }
                         SettingSwitchRow("Mascot Reactions", showMascot, colors) {
                             showMascot = it
