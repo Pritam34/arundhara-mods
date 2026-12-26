@@ -56,3 +56,10 @@ gradle :app:assembleDebug
 # Output: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 Targets Android 8.0–15 (`minSdk 26`, `targetSdk 35`) with `arm64-v8a` and `armeabi-v7a` native libraries (`libarundhara_native.so`), genuine `isolatedProcess` mount probing, and `AndroidKeyStore` Hardware Key Attestation + DER `RootOfTrust` parsing (optional HTTPS server endpoint configurable inside Settings for Google Root CA signature verification and live CRL revocation checks).
+
+## Privacy Policy & Disclaimer
+
+Read [`PRIVACY.md`](./PRIVACY.md) for full details on local-first data processing, HTTPS-only network calls (GitHub Releases, Google public attestation Root/CRL, `GetTechAPI`), and our **non-certification & no-liability disclaimer**. Arundhara Mods does **not** certify any device and is provided as-is for diagnostic and research purposes.
+
+- **Telegram:** [@arundhara](https://t.me/arundhara)
+- **Device Submissions:** [Open a GitHub Issue](https://github.com/Pritam34/arundhara-mods/issues)
