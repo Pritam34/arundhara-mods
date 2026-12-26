@@ -16,6 +16,7 @@
 #include <vector>
 #include <unordered_set>
 #include <algorithm>
+#include <ctime>
 #include <cctype>
 
 #ifndef O_PATH
@@ -62,6 +63,21 @@ inline long raw_newfstatat_ret(const char* path) {
     (void)path; (void)st;
     return -ENOSYS;
 #endif
+}
+
+inline long raw_readlinkat_ret(const char* path, char* buf, size_t sz) {
+#ifdef __NR_readlinkat
+    return raw_syscall4(__NR_readlinkat, AT_FDCWD, reinterpret_cast<long>(path), reinterpret_cast<long>(buf), static_cast<long>(sz));
+#else
+    (void)path; (void)buf; (void)sz;
+    return -ENOSYS;
+#endif
+}
+
+inline int64_t now_ns() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
 inline long raw_openat_ret(const char* path, int flags) {
@@ -216,8 +232,10 @@ std::string scan_mounts_raw() {
     };
     const char* sys_paths[] = {" /system ", " /vendor ", " /product ", " /system_ext ", " /apex/"};
 
+    int mount_lines = 0;
     while (std::getline(iss, line)) {
         if (line.empty()) continue;
+        mount_lines++;
         std::string low = to_lower(line);
 
         if (is_mountinfo) {
@@ -290,6 +308,7 @@ std::string scan_mounts_raw() {
         << ";orphan_parents=" << orphan_parents
         << ";dup_sys=" << dup_sys
         << ";dev_mismatch=" << dev_mismatch
+        << ";mount_lines=" << mount_lines
         << ";hits=";
     for (size_t i = 0; i < hits.size(); ++i) {
         if (i > 0) res << ",";
@@ -381,6 +400,36 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
         hs << hooked_syms[i];
     }
 
+    // SuSFS sus_path differential baseline check on /data/adb vs /data/system vs guaranteed missing path
+    auto norm_err_top = [](long ret) -> int { return ret >= 0 ? 0 : static_cast<int>(-ret); };
+    char rlbuf[16];
+    int adb_fac = norm_err_top(raw_faccessat_ret("/data/adb", F_OK));
+    int adb_stat = norm_err_top(raw_newfstatat_ret("/data/adb"));
+    long adb_ofd = raw_openat_ret("/data/adb", O_PATH | O_CLOEXEC);
+    if (adb_ofd >= 0) raw_close(static_cast<int>(adb_ofd));
+    int adb_open = norm_err_top(adb_ofd);
+    int adb_rl = norm_err_top(raw_readlinkat_ret("/data/adb", rlbuf, sizeof(rlbuf)));
+
+    int sys_fac = norm_err_top(raw_faccessat_ret("/data/system", F_OK));
+    int sys_stat = norm_err_top(raw_newfstatat_ret("/data/system"));
+    int none_fac = norm_err_top(raw_faccessat_ret("/data/zz_arundhara_none_91", F_OK));
+    int none_stat = norm_err_top(raw_newfstatat_ret("/data/zz_arundhara_none_91"));
+
+    // Only flag sus_path fake ENOENT when /data IS traversable (/data/system=EACCES, missing=ENOENT)
+    // yet /data/adb pretends not to exist (ENOENT) OR readlinkat/openat disagrees!
+    bool adb_hidden_enoent = (sys_fac == EACCES && none_fac == ENOENT && adb_fac == ENOENT) ||
+                             (sys_stat == EACCES && none_stat == ENOENT && adb_stat == ENOENT);
+    bool adb_rl_diff = (adb_rl == EACCES && adb_fac == ENOENT) || (adb_rl == ENOENT && adb_fac == EACCES);
+    bool sus_path_hit = adb_hidden_enoent || adb_rl_diff;
+
+    // Tight-loop syscall timing differential (detects kernel sus_path lookup overhead)
+    int64_t t0 = now_ns();
+    for (int i = 0; i < 200; ++i) (void)raw_faccessat_ret("/data/adb", F_OK);
+    int64_t adb_ns = (now_ns() - t0) / 200;
+    int64_t t1 = now_ns();
+    for (int i = 0; i < 200; ++i) (void)raw_faccessat_ret("/data/zz_arundhara_none_91", F_OK);
+    int64_t none_ns = (now_ns() - t1) / 200;
+
     std::ostringstream out;
     out << "arch="
 #if defined(__aarch64__)
@@ -394,7 +443,13 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
         << "\nmismatch_paths=" << mm.str()
         << "\nerrno_mismatch=" << errno_mismatch
         << "\nerrno_paths=" << emm.str()
-        << "\nlibc_hooks=" << hs.str();
+        << "\nlibc_hooks=" << hs.str()
+        << "\nsus_path_hit=" << (sus_path_hit ? "1" : "0")
+        << "\nadb_errno=" << adb_fac << "/" << adb_stat << "/" << adb_open << "/" << adb_rl
+        << "\nsys_errno=" << sys_fac << "/" << sys_stat
+        << "\nnone_errno=" << none_fac << "/" << none_stat
+        << "\nadb_ns=" << adb_ns
+        << "\nnone_ns=" << none_ns;
     return env->NewStringUTF(out.str().c_str());
 }
 
