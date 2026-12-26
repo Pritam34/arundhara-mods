@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,41 +77,35 @@ fun DiagnosticLogsCard(
             Text("DIAGNOSTIC LOGS", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.seed.copy(alpha = 0.16f))
-                    .border(1.dp, colors.seed.copy(alpha = 0.38f), CircleShape)
-                    .padding(horizontal = 9.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.surfaceSoft)
+                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = "$logCount / ${LogStore.MAX_LOGS}",
-                    color = colors.seed2,
+                    color = colors.text,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace
                 )
             }
         }
 
-        // Visual FIFO capacity bar (fills toward 30; #31 auto-evicts #1)
         val fillFrac = (logCount.toFloat() / LogStore.MAX_LOGS.toFloat()).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(CircleShape)
-                .background(colors.surfaceSolid)
-                .border(1.dp, colors.border, CircleShape)
-                .padding(2.dp)
+                .background(colors.surfaceSoft)
+                .padding(1.dp)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(if (fillFrac == 0f) 0.02f else fillFrac)
                     .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            if (logCount >= LogStore.MAX_LOGS) listOf(colors.warn, colors.seed)
-                            else listOf(colors.seed2, colors.seed)
-                        )
-                    )
-                    .padding(vertical = 3.dp)
+                    .background(if (logCount >= LogStore.MAX_LOGS) colors.warn else colors.seed)
+                    .padding(vertical = 2.dp)
             )
         }
 
@@ -174,25 +169,30 @@ fun DiagnosticLogsCard(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
-                    .background(Brush.horizontalGradient(listOf(colors.seed2, colors.seed)))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.seed)
                     .clickable(onClick = onSaveTxt)
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Save Logs (.txt)", color = Color(0xFFFFF7FA), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Save Logs (.txt)",
+                    color = if (colors.seed.luminance() > 0.45f) Color(0xFF0C0F14) else Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.border, CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceSoft)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .clickable(onClick = onShare)
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Share Active Logs", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Share Logs", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -203,21 +203,21 @@ fun DiagnosticLogsCard(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.border, CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceSoft)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .clickable { showPreview = true }
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Preview Logs", color = colors.text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Preview", color = colors.text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
-                    .background(colors.err.copy(alpha = 0.12f))
-                    .border(1.dp, colors.err.copy(alpha = 0.35f), CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceSoft)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .clickable(enabled = logCount > 0, onClick = onClear)
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
@@ -226,7 +226,7 @@ fun DiagnosticLogsCard(
                     "Clear Queue",
                     color = if (logCount > 0) colors.err else colors.muted,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -272,18 +272,18 @@ fun DiagnosticLogsCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(CircleShape)
-                    .background(colors.seed.copy(alpha = 0.16f))
-                    .border(1.dp, colors.seed.copy(alpha = 0.36f), CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceSoft)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .clickable(enabled = logServerUrl.isNotBlank() && logCount > 0, onClick = onUploadLatest)
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Upload Latest Log to Server",
+                    "Upload Latest Log",
                     color = if (logServerUrl.isNotBlank() && logCount > 0) colors.text else colors.muted,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
             }
             if (!uploadStatus.isNullOrBlank()) {
