@@ -4,6 +4,9 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <dirent.h>
+#include <signal.h>
+#include <setjmp.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -72,13 +75,65 @@ inline long raw_syscall4(long num, long a0, long a1, long a2, long a3) {
     return raw_syscall6(num, a0, a1, a2, a3, 0, 0);
 }
 
+// Some Android seccomp policies (e.g. HyperOS / MIUI on Android 15) kill the app
+// with SIGSYS when it invokes newer syscalls such as faccessat2 (439) or statx.
+// Guard those probes with a thread-local sigsetjmp/siglongjmp and treat a blocked
+// syscall as ENOSYS so the remaining checks still run normally.
+thread_local sigjmp_buf* g_sigsys_jmp = nullptr;
+
+void sigsys_probe_handler(int sig, siginfo_t* info, void* uctx) {
+    (void)info;
+    (void)uctx;
+    sigjmp_buf* jb = g_sigsys_jmp;
+    if (jb != nullptr) {
+        siglongjmp(*jb, 1);
+    }
+    // No active probe guard: restore the default action and re-raise.
+    struct sigaction dfl{};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, nullptr);
+    raise(sig);
+}
+
+void install_sigsys_probe_handler() {
+    struct sigaction sa{};
+    sa.sa_sigaction = sigsys_probe_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSYS, &sa, nullptr);
+}
+
+inline void ensure_sigsys_probe_handler() {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, install_sigsys_probe_handler);
+}
+
+inline long guarded_raw_syscall6(long num, long a0, long a1, long a2, long a3, long a4, long a5) {
+    ensure_sigsys_probe_handler();
+    sigjmp_buf jb;
+    sigjmp_buf* prev = g_sigsys_jmp;
+    g_sigsys_jmp = &jb;
+    if (sigsetjmp(jb, 1) != 0) {
+        g_sigsys_jmp = prev;
+        return -ENOSYS;
+    }
+    long r = raw_syscall6(num, a0, a1, a2, a3, a4, a5);
+    g_sigsys_jmp = prev;
+    return r;
+}
+
+inline long guarded_raw_syscall4(long num, long a0, long a1, long a2, long a3) {
+    return guarded_raw_syscall6(num, a0, a1, a2, a3, 0, 0);
+}
+
 inline long raw_faccessat_ret(const char* path, int mode) {
     return raw_syscall4(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>(path), mode, 0);
 }
 
 inline long raw_faccessat2_ret(const char* path, int mode, int flags) {
 #ifdef __NR_faccessat2
-    return raw_syscall4(__NR_faccessat2, AT_FDCWD, reinterpret_cast<long>(path), mode, flags);
+    return guarded_raw_syscall4(__NR_faccessat2, AT_FDCWD, reinterpret_cast<long>(path), mode, flags);
 #else
     (void)path; (void)mode; (void)flags;
     return -ENOSYS;
@@ -88,7 +143,7 @@ inline long raw_faccessat2_ret(const char* path, int mode, int flags) {
 inline long raw_statx_ret(const char* path) {
 #ifdef __NR_statx
     alignas(8) unsigned char buf[256] = {0};
-    return raw_syscall6(__NR_statx, AT_FDCWD, reinterpret_cast<long>(path), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, reinterpret_cast<long>(buf), 0);
+    return guarded_raw_syscall6(__NR_statx, AT_FDCWD, reinterpret_cast<long>(path), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, reinterpret_cast<long>(buf), 0);
 #else
     (void)path;
     return -ENOSYS;
