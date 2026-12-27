@@ -36,6 +36,7 @@ object Phase2Checker {
             val errnoMismatch = sc["errno_mismatch"]?.toIntOrNull() ?: 0
             val susPathHit = sc["sus_path_hit"] == "1"
             val adbErr = sc["adb_errno"].orEmpty()
+            val adbExt = sc["adb_ext"].orEmpty()
             val sysErr = sc["sys_errno"].orEmpty()
             val noneErr = sc["none_errno"].orEmpty()
             val adbNs = sc["adb_ns"]?.toLongOrNull() ?: 0L
@@ -46,7 +47,8 @@ object Phase2Checker {
                 adbNs >= (refNs * 2.4).toLong() && (adbNs - refNs) >= 3500L
             val libcHooks = sc["libc_hooks"].orEmpty()
             val arch = sc["arch"] ?: "syscall"
-            val errnoMeta = "adb=[$adbErr] sys=[$sysErr] none=[$noneErr] ($adbNs/$sysNs/${noneNs}ns)"
+            val extNote = if (adbExt.isNotBlank()) " ext=[$adbExt]" else ""
+            val errnoMeta = "adb=[$adbErr]$extNote sys=[$sysErr] none=[$noneErr] ($adbNs/$sysNs/${noneNs}ns)"
             when {
                 libcHooks.isNotBlank() -> {
                     penalty += 52
@@ -121,14 +123,15 @@ object Phase2Checker {
                             "Multi-Syscall & Hooks",
                             CheckStatus.OK,
                             "Match",
-                            "[$arch] faccessat, newfstatat, openat(O_PATH), readlinkat & libc prologues agree · $errnoMeta."
+                            "[$arch] faccessat, faccessat2, statx, newfstatat, openat(O_PATH), readlinkat & libc prologues agree · $errnoMeta."
                         )
                     )
                 }
             }
 
-            // 2. isolatedProcess MountInfo vs in-process diff (tokens + SUSFS dangling parent_id + dup_sys + st_dev)
-            val isoRaw = withTimeoutOrNull(2200L) { queryIsolatedMounts(context) }
+            // 2. isolatedProcess MountInfo + maps + runtime diff (tokens + SUSFS dangling parent_id + dup_sys + st_dev)
+            val isoBundle = withTimeoutOrNull(2500L) { queryIsolatedProbe(context) }
+            val isoRaw = isoBundle?.mounts
             val appRaw = NativeBridge.scanMounts()
             val mountRaw = isoRaw ?: appRaw
             val srcTag = if (isoRaw != null) "isolatedProcess" else "in-process"
@@ -199,13 +202,28 @@ object Phase2Checker {
                 }
             }
 
-            // 3. Memory Maps, smaps Private_Dirty (defeats BreZygisk CSOLoader/unmapping), threads & TracerPid
+            // 3. Memory Maps, smaps Private_Dirty (defeats BreZygisk/Zygisk Next), deleted .so, fd leaks, threads & TracerPid
             val mpRaw = NativeBridge.scanMaps()
             val rt = NativeBridge.parseKv(NativeBridge.probeRuntimeIntegrity())
+            val isoMpRaw = isoBundle?.maps.orEmpty()
+            val isoRt = isoBundle?.runtime?.let { NativeBridge.parseKv(it) }.orEmpty()
             val smapsOk = rt["smaps_readable"] == "1"
-            val dirtyKb = rt["dirty_exec_kb"]?.toIntOrNull() ?: 0
-            val dirtyLibs = rt["dirty_libs"].orEmpty()
-            val badThreads = rt["bad_threads"].orEmpty()
+            val dirtyKb = maxOf(rt["dirty_exec_kb"]?.toIntOrNull() ?: 0, isoRt["dirty_exec_kb"]?.toIntOrNull() ?: 0)
+            val dirtyLibs = listOfNotNull(
+                rt["dirty_libs"]?.takeIf { it.isNotBlank() },
+                isoRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val badThreads = listOfNotNull(
+                rt["bad_threads"]?.takeIf { it.isNotBlank() },
+                isoRt["bad_threads"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val fdLeaks = listOfNotNull(
+                rt["fd_leaks"]?.takeIf { it.isNotBlank() },
+                isoRt["fd_leaks"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val selinuxAttr = rt["selinux_attr"].orEmpty()
+            val selinuxBadDomain = listOf(":su:", ":magisk:", ":ksu:", ":kernelsu:", ":apatch:", ":zygisk")
+                .any { selinuxAttr.lowercase().contains(it) }
             val tracerPid = rt["tracer_pid"]?.toIntOrNull() ?: 0
 
             if (mpRaw == "unreadable") {
@@ -219,22 +237,30 @@ object Phase2Checker {
                 )
             } else {
                 val mp = NativeBridge.parseSemicolonKv(mpRaw)
-                val rwx = mp["rwx_anon"]?.toIntOrNull() ?: 0
-                val memfd = mp["memfd_exec"]?.toIntOrNull() ?: 0
-                val hits = mp["hits"].orEmpty()
+                val isoMp = if (isoMpRaw.isNotBlank() && isoMpRaw != "unreadable") NativeBridge.parseSemicolonKv(isoMpRaw) else emptyMap()
+                val rwx = maxOf(mp["rwx_anon"]?.toIntOrNull() ?: 0, isoMp["rwx_anon"]?.toIntOrNull() ?: 0)
+                val anonRx = maxOf(mp["anon_rx"]?.toIntOrNull() ?: 0, isoMp["anon_rx"]?.toIntOrNull() ?: 0)
+                val delSo = maxOf(mp["deleted_so"]?.toIntOrNull() ?: 0, isoMp["deleted_so"]?.toIntOrNull() ?: 0)
+                val memfd = maxOf(mp["memfd_exec"]?.toIntOrNull() ?: 0, isoMp["memfd_exec"]?.toIntOrNull() ?: 0)
+                val hits = listOfNotNull(
+                    mp["hits"]?.takeIf { it.isNotBlank() },
+                    isoMp["hits"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+                ).joinToString(",")
                 when {
-                    hits.isNotBlank() || badThreads.isNotBlank() -> {
+                    hits.isNotBlank() || badThreads.isNotBlank() || fdLeaks.isNotBlank() || selinuxBadDomain -> {
                         penalty += 48
                         val parts = buildList {
                             if (hits.isNotBlank()) add("maps=[$hits]")
                             if (badThreads.isNotBlank()) add("threads=[$badThreads]")
+                            if (fdLeaks.isNotBlank()) add("fd=[$fdLeaks]")
+                            if (selinuxBadDomain) add("domain=$selinuxAttr")
                         }
                         items.add(
                             CheckItem(
                                 "Memory, Hooks & Threads",
                                 CheckStatus.ERROR,
                                 "Injected",
-                                "${parts.joinToString(" · ")} (rwx=$rwx, memfd=$memfd, dirty=${dirtyKb}kB)."
+                                "${parts.joinToString(" · ")} (rwx=$rwx, anon_rx=$anonRx, del_so=$delSo, memfd=$memfd, dirty=${dirtyKb}kB)."
                             )
                         )
                     }
@@ -245,7 +271,7 @@ object Phase2Checker {
                                 "Memory, Hooks & Threads",
                                 CheckStatus.ERROR,
                                 "Dirty Code",
-                                "Executable read-only code pages modified via COW ($dirtyKb kB: $dirtyLibs) — inline hook signature (LSPlant/Dobby/Vector/BreZygisk)."
+                                "Executable read-only code pages modified via COW ($dirtyKb kB: $dirtyLibs) — inline hook signature (Zygisk Next/LSPlant/Dobby/Vector)."
                             )
                         )
                     }
@@ -260,14 +286,14 @@ object Phase2Checker {
                             )
                         )
                     }
-                    memfd > 0 || rwx > 3 -> {
+                    delSo > 0 || memfd > 0 || rwx > 3 || anonRx > 12 -> {
                         penalty += 22
                         items.add(
                             CheckItem(
                                 "Memory, Hooks & Threads",
                                 CheckStatus.WARN,
                                 "Suspicious",
-                                "Found anonymous rwxp=$rwx, non-JIT executable memfd=$memfd."
+                                "Found rwxp=$rwx, anon_rx=$anonRx, deleted_so=$delSo, non-JIT memfd=$memfd."
                             )
                         )
                     }
@@ -277,7 +303,7 @@ object Phase2Checker {
                                 "Memory, Hooks & Threads",
                                 CheckStatus.OK,
                                 "Clean",
-                                "No Zygisk/ReZygisk/Vector/Frida tokens, dirty code pages, bad threads, or TracerPid (smaps_readable=$smapsOk)."
+                                "No Zygisk/Vector/Frida tokens, dirty code pages, bad threads, fd leaks, or TracerPid (smaps=$smapsOk, anon_rx=$anonRx, del_so=$delSo, iso=${isoBundle != null})."
                             )
                         )
                     }
@@ -291,6 +317,9 @@ object Phase2Checker {
             val builderStatus = kp["builder_status"]?.toIntOrNull() ?: 0
             val procReadable = kp["proc_readable"] == "1"
             val unameMismatchProp = kp["uname_prop_mismatch"] == "1"
+            val unameSrcMismatch = kp["uname_src_mismatch"] == "1"
+            val unameRawRel = kp["uname_raw"].orEmpty()
+            val osRelease = kp["os_release"].orEmpty()
             val ksuPrctlHit = kp["ksu_prctl_hit"] == "1"
             val ksuPrctlVer = kp["ksu_prctl_ver"].orEmpty()
             val romProps = kp["custom_rom_props"].orEmpty()
@@ -347,10 +376,19 @@ object Phase2Checker {
                 penalty += 24
             }
             val javaUnameDiff = javaOsVer.isNotBlank() && rel.isNotBlank() && javaOsVer != rel
-            if (unameMismatchProp || javaUnameDiff) {
-                kIssues.add("uname mismatch (uname=$rel, os.version=$javaOsVer, ro.kernel=$roKernel)")
+            if (unameMismatchProp || unameSrcMismatch || javaUnameDiff) {
+                kIssues.add("uname mismatch (libc=$rel, raw=$unameRawRel, osrel=$osRelease, os.version=$javaOsVer, ro.kernel=$roKernel)")
                 kSeverity = CheckStatus.ERROR
                 penalty += 38
+            }
+            // Validate GKI commit hash syntax (-g<12 hex>-ab<digits>) to catch typoed/OCR'd set_uname spoofs
+            val gkiAbRegex = Regex("""^\d+\.\d+\.\d+-android\d+-\d+-.*-ab\d+(?:-(?:4k|16k))?$""")
+            val gkiValidRegex = Regex("""^\d+\.\d+\.\d+-android\d+-\d+-(?:\d+-)?g[0-9a-f]{12}-ab\d+(?:-(?:4k|16k))?$""")
+            val malformedGki = rel.isNotBlank() && gkiAbRegex.matches(rel) && !gkiValidRegex.matches(rel)
+            if (malformedGki) {
+                kIssues.add("malformed GKI hash (expected -g[0-9a-f]{12}-ab...)")
+                if (kSeverity == CheckStatus.OK) kSeverity = CheckStatus.WARN
+                penalty += 28
             }
             if (vbs.equals("orange", true) || locked == "0") {
                 kIssues.add("bootState=${vbs.ifBlank { "?" }}, flash.locked=${locked.ifBlank { "?" }}")
@@ -374,7 +412,7 @@ object Phase2Checker {
                     kSeverity,
                     when (kSeverity) {
                         CheckStatus.OK -> if (builderStatus == 2) "Unverified" else if (selinux == "1") "Enforcing" else "Stock"
-                        CheckStatus.WARN -> "Custom"
+                        CheckStatus.WARN -> if (malformedGki) "Malformed GKI" else "Custom"
                         else -> "Modified"
                     },
                     if (kIssues.isEmpty()) {
@@ -489,7 +527,9 @@ object Phase2Checker {
         return PhaseResult(score = score, clean = clean, items = items)
     }
 
-    private suspend fun queryIsolatedMounts(context: Context): String? =
+    private data class IsolatedBundle(val mounts: String?, val maps: String?, val runtime: String?)
+
+    private suspend fun queryIsolatedProbe(context: Context): IsolatedBundle? =
         suspendCancellableCoroutine { cont ->
             var bound = false
             lateinit var conn: ServiceConnection
@@ -499,7 +539,11 @@ object Phase2Checker {
                     val replyHandler = object : Handler(Looper.getMainLooper()) {
                         override fun handleMessage(msg: Message) {
                             if (msg.what == IsolatedProbeService.MSG_SCAN_MOUNTS_REPLY) {
-                                val res = msg.data.getString(IsolatedProbeService.KEY_RESULT)
+                                val res = IsolatedBundle(
+                                    mounts = msg.data.getString(IsolatedProbeService.KEY_RESULT),
+                                    maps = msg.data.getString(IsolatedProbeService.KEY_MAPS),
+                                    runtime = msg.data.getString(IsolatedProbeService.KEY_RUNTIME)
+                                )
                                 runCatching { context.unbindService(conn) }
                                 if (cont.isActive) cont.resume(res)
                             }
