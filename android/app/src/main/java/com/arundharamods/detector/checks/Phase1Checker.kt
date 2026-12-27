@@ -381,26 +381,31 @@ object Phase1Checker {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
         }.getOrDefault("")
         val a11ySpoof = a11yLive > 0 && a11ySetting.isBlank()
-        val imeRestrictedOrBlank = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
+        val imeBlank = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
+        val imeSpoofLegacy = imeBlank && Build.VERSION.SDK_INT <= 35
         when {
-            a11ySpoof -> {
-                penalty += 20
+            a11ySpoof || imeSpoofLegacy -> {
+                penalty += if (a11ySpoof && imeSpoofLegacy) 34 else if (a11ySpoof) 20 else 22
+                val reasons = buildList {
+                    if (a11ySpoof) add("accessibility live=$a11yLive vs Settings blank")
+                    if (imeSpoofLegacy) add("IME live=$imeLive vs Settings blank on API ${Build.VERSION.SDK_INT}")
+                }.joinToString("; ")
                 items.add(
                     CheckItem(
                         "Settings Integrity",
                         CheckStatus.WARN,
-                        "A11y Diff",
-                        "Live Accessibility services ($a11yLive) contradict blank Settings.Secure — possible HMA-OSS accessibility preset spoofing."
+                        if (a11ySpoof && imeSpoofLegacy) "Spoofed" else if (a11ySpoof) "A11y Diff" else "IME Spoof",
+                        "Live system services contradict Settings.Secure ($reasons) — possible HMA-OSS settings preset spoofing."
                     )
                 )
             }
-            imeRestrictedOrBlank -> {
+            imeBlank -> {
                 items.add(
                     CheckItem(
                         "Settings Integrity",
                         CheckStatus.INFO,
                         "Restricted",
-                        "IME Settings.Secure returned blank while live IME count=$imeLive (normal on Android 17 / HyperOS 4 privacy restrictions; info only)."
+                        "IME Settings.Secure returned blank while live IME count=$imeLive (restricted on Android 16+ / HyperOS 4; info only)."
                     )
                 )
             }
