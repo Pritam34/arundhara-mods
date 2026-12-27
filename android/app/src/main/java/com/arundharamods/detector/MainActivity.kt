@@ -54,9 +54,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,10 +76,14 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,7 +109,10 @@ import com.arundharamods.detector.ui.AppColors
 import com.arundharamods.detector.ui.BearDuoPeek
 import com.arundharamods.detector.ui.DeviceSpecCard
 import com.arundharamods.detector.ui.DiagnosticLogsCard
+import com.arundharamods.detector.ui.GlassAmbientBackdrop
 import com.arundharamods.detector.ui.PhiTokens
+import com.arundharamods.detector.ui.WelcomeIntroOverlay
+import com.arundharamods.detector.ui.appCardSurface
 import com.arundharamods.detector.ui.rememberAppColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,8 +153,18 @@ fun ArundharaModsApp() {
     val prefs = remember { context.getSharedPreferences("arundhara_prefs", Context.MODE_PRIVATE) }
 
     val systemDark = isSystemInDarkTheme()
-    var design by remember { mutableStateOf(DesignStyle.CALM) }
-    var palette by remember { mutableStateOf(PalettePreset.ROSE) }
+    var design by remember {
+        mutableStateOf(
+            runCatching { DesignStyle.valueOf(prefs.getString("design_style", DesignStyle.HYPEROS.name).orEmpty()) }
+                .getOrDefault(DesignStyle.HYPEROS)
+        )
+    }
+    var palette by remember {
+        mutableStateOf(
+            runCatching { PalettePreset.valueOf(prefs.getString("palette_preset", PalettePreset.ROSE.name).orEmpty()) }
+                .getOrDefault(PalettePreset.ROSE)
+        )
+    }
     var themeMode by remember {
         mutableStateOf(
             prefs.getString("theme_mode", "system")
@@ -158,10 +177,15 @@ fun ArundharaModsApp() {
         "light" -> false
         else -> systemDark
     }
-    var useWallpaperDynamic by remember { mutableStateOf(false) }
-    var showMascot by remember { mutableStateOf(prefs.getBoolean("show_mascot", false)) }
+    var useWallpaperDynamic by remember { mutableStateOf(prefs.getBoolean("use_wallpaper_dynamic", false)) }
+    var showMascot by remember { mutableStateOf(prefs.getBoolean("show_mascot", true)) }
     var showPhiOverlay by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showIntro by remember { mutableStateOf(true) }
+    var introPlayId by remember { mutableIntStateOf(0) }
+    var outroProgress by remember { mutableFloatStateOf(0f) }
+    val wasStopped = remember { BooleanArray(1) }
+    val suppressResumeIntro = remember { BooleanArray(1) }
 
     var serverUrl by remember { mutableStateOf(prefs.getString("server_url", "").orEmpty()) }
     var githubRepo by remember {
@@ -204,12 +228,14 @@ fun ArundharaModsApp() {
         } else {
             needInstallPermNote = true
             runCatching {
+                suppressResumeIntro[0] = true
                 val intent = Intent(
                     android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}")
                 )
                 installPermLauncher.launch(intent)
             }.onFailure {
+                suppressResumeIntro[0] = true
                 UpdateChecker.openInstallPermissionSettings(context)
             }
         }
@@ -304,6 +330,7 @@ fun ArundharaModsApp() {
             putExtra(Intent.EXTRA_TEXT, text)
         }
         runCatching {
+            suppressResumeIntro[0] = true
             context.startActivity(Intent.createChooser(send, "Share Active Logs"))
         }
     }
@@ -397,6 +424,33 @@ fun ArundharaModsApp() {
         runAllChecks()
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    wasStopped[0] = true
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (wasStopped[0]) {
+                        wasStopped[0] = false
+                        if (suppressResumeIntro[0]) {
+                            suppressResumeIntro[0] = false
+                        } else {
+                            outroProgress = 0f
+                            introPlayId++
+                            showIntro = true
+                            runAllChecks()
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val colors = rememberAppColors(design, palette, dark, useWallpaperDynamic)
     val view = LocalView.current
     SideEffect {
@@ -443,9 +497,16 @@ fun ArundharaModsApp() {
             .fillMaxSize()
             .background(colors.bg)
     ) {
+        GlassAmbientBackdrop(colors = colors)
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val sc = if (showIntro) 0.95f + 0.05f * outroProgress else 1f
+                    scaleX = sc
+                    scaleY = sc
+                }
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -493,9 +554,7 @@ fun ArundharaModsApp() {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.surface)
-                            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                            .appCardSurface(colors = colors, shape = RoundedCornerShape(10.dp))
                             .clickable { showSettings = true },
                         contentAlignment = Alignment.Center
                     ) {
@@ -513,7 +572,10 @@ fun ArundharaModsApp() {
                     colors = colors,
                     githubRepo = githubRepo,
                     customBitmap = customPhoto,
-                    onPickPhoto = { photoPicker.launch("image/*") }
+                    onPickPhoto = {
+                        suppressResumeIntro[0] = true
+                        photoPicker.launch("image/*")
+                    }
                 )
 
                 val summaryBlock: @Composable () -> Unit = {
@@ -627,7 +689,10 @@ fun ArundharaModsApp() {
                                         .weight(1f)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (selected) colors.seed else Color.Transparent)
-                                        .clickable { design = d }
+                                        .clickable {
+                                            design = d
+                                            prefs.edit().putString("design_style", d.name).apply()
+                                        }
                                         .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -658,6 +723,10 @@ fun ArundharaModsApp() {
                                         .clickable {
                                             palette = p
                                             useWallpaperDynamic = false
+                                            prefs.edit()
+                                                .putString("palette_preset", p.name)
+                                                .putBoolean("use_wallpaper_dynamic", false)
+                                                .apply()
                                         }
                                 )
                             }
@@ -666,7 +735,11 @@ fun ArundharaModsApp() {
                                     label = "Wallpaper",
                                     selected = useWallpaperDynamic,
                                     colors = colors,
-                                    onClick = { useWallpaperDynamic = !useWallpaperDynamic }
+                                    onClick = {
+                                        val next = !useWallpaperDynamic
+                                        useWallpaperDynamic = next
+                                        prefs.edit().putBoolean("use_wallpaper_dynamic", next).apply()
+                                    }
                                 )
                             }
                         }
@@ -726,7 +799,10 @@ fun ArundharaModsApp() {
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(colors.surfaceSoft)
                                     .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                                    .clickable { photoPicker.launch("image/*") }
+                                    .clickable {
+                                        suppressResumeIntro[0] = true
+                                        photoPicker.launch("image/*")
+                                    }
                                     .padding(vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -819,6 +895,7 @@ fun ArundharaModsApp() {
                                     .background(colors.surfaceSoft)
                                     .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                                     .clickable {
+                                        suppressResumeIntro[0] = true
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.repoWebUrl(githubRepo))))
                                         }
@@ -868,6 +945,7 @@ fun ArundharaModsApp() {
                             value = UpdateChecker.repoWebUrl(githubRepo).removePrefix("https://"),
                             colors = colors
                         ) {
+                            suppressResumeIntro[0] = true
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.repoWebUrl(githubRepo))))
                             }
@@ -878,6 +956,7 @@ fun ArundharaModsApp() {
                             value = "t.me/arundhara →",
                             colors = colors
                         ) {
+                            suppressResumeIntro[0] = true
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/arundhara")))
                             }
@@ -903,6 +982,7 @@ fun ArundharaModsApp() {
                                     "Attach an official or CC-licensed `<codename>.png` photo if available."
                             )
                             val url = "${UpdateChecker.repoWebUrl(githubRepo)}/issues/new?title=$title&body=$body"
+                            suppressResumeIntro[0] = true
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }
@@ -928,7 +1008,10 @@ fun ArundharaModsApp() {
                             autoUploadLogs = it
                             prefs.edit().putBoolean("auto_upload_logs", it).apply()
                         },
-                        onSaveTxt = { saveLogsLauncher.launch(LogStore.suggestedFileName()) },
+                        onSaveTxt = {
+                            suppressResumeIntro[0] = true
+                            saveLogsLauncher.launch(LogStore.suggestedFileName())
+                        },
                         onShare = { shareLogs() },
                         onUploadLatest = { uploadLatestLog() },
                         onClear = {
@@ -945,7 +1028,7 @@ fun ArundharaModsApp() {
         }
 
         val available = updateState as? UpdateState.Available
-        if (showUpdatePopup && available != null) {
+        if (!showIntro && showUpdatePopup && available != null) {
             val dl = downloadState
             val isDownloading = dl is DownloadState.Downloading
             val isReady = dl is DownloadState.Ready
@@ -1090,6 +1173,20 @@ fun ArundharaModsApp() {
                 }
             )
         }
+
+        if (showIntro) {
+            WelcomeIntroOverlay(
+                colors = colors,
+                scanFinishedClean = allDone && allClean,
+                scanFinishedFlagged = allDone && !allClean,
+                onOutroProgress = { outroProgress = it },
+                onFinished = {
+                    outroProgress = 1f
+                    showIntro = false
+                },
+                replayKey = introPlayId
+            )
+        }
     }
 }
 
@@ -1143,9 +1240,7 @@ private fun OverallSummaryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = if (showMascot) 30.dp else 0.dp)
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.border, shape)
+                .appCardSurface(colors = colors, shape = shape)
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1274,9 +1369,7 @@ private fun CategoryFilterBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, colors.border, shape)
+            .appCardSurface(colors = colors, shape = shape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -1354,9 +1447,11 @@ private fun CategoryCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, if (hasErr) colors.err.copy(alpha = 0.40f) else colors.border, shape)
+            .appCardSurface(
+                colors = colors,
+                shape = shape,
+                borderColor = if (hasErr) colors.err.copy(alpha = 0.40f) else colors.border
+            )
     ) {
         Row(
             modifier = Modifier
