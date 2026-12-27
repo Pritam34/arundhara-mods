@@ -20,6 +20,7 @@ import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.RSAKeyGenParameterSpec
 import java.util.Date
 
 /**
@@ -32,6 +33,8 @@ import java.util.Date
  */
 object Phase3Attestation {
     private const val KEY_ALIAS = "arundhara_attest_key_v1"
+    private const val RSA_KEY_ALIAS = "arundhara_attest_rsa_v1"
+    private const val DEVID_KEY_ALIAS = "arundhara_attest_devid_v1"
     private const val ATTESTATION_OID = "1.3.6.1.4.1.11129.2.1.17"
     private const val GOOGLE_CRL_URL = "https://android.googleapis.com/attestation/status"
     private const val GOOGLE_ROOTS_URL = "https://android.googleapis.com/attestation/root"
@@ -388,7 +391,153 @@ object Phase3Attestation {
                 }
             }
 
-            // 5. Optional backend server verification
+            // 5. KeyMint Deep Integrity: keymasterSecurityLevel, origin, creationDateTime skew, VBK, dual-key EC/RSA, Device IDs
+            val kmSec = parsed.keymasterSecurityLevel
+            val vbk = parsed.verifiedBootKeyHex.orEmpty().lowercase()
+            val vbkZero = vbk.isNotBlank() && vbk.all { it == '0' }
+            val vbkBadLen = vbk.isNotBlank() && vbk.length != 64
+            val originBad = parsed.origin != null && parsed.origin != 0
+            val skewMs = parsed.creationDateTimeMs?.let { kotlin.math.abs(System.currentTimeMillis() - it) } ?: 0L
+            val skewBad = parsed.creationDateTimeMs != null && skewMs > 10L * 60L * 1000L
+
+            // Dual-key RSA-2048 attestation cross-check (catches split / EC-only keyboxes)
+            val rsaNonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val rsaChain: List<X509Certificate> = runCatching {
+                val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (ks.containsAlias(RSA_KEY_ALIAS)) ks.deleteEntry(RSA_KEY_ALIAS)
+                val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+                kpg.initialize(
+                    KeyGenParameterSpec.Builder(RSA_KEY_ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                        .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                        .setAttestationChallenge(rsaNonce)
+                        .build()
+                )
+                kpg.generateKeyPair()
+                ks.getCertificateChain(RSA_KEY_ALIAS).mapNotNull { it as? X509Certificate }
+            }.getOrElse { emptyList() }
+            val rsaParsed = rsaChain.firstOrNull()?.let { parseKeyDescription(it.getExtensionValue(ATTESTATION_OID)) }
+            val rsaMismatchReasons = mutableListOf<String>()
+            val rsaStatus = if (rsaChain.isEmpty() || rsaParsed == null) {
+                "unavailable"
+            } else {
+                val rsaNonceOk = rsaParsed.challenge != null && rsaParsed.challenge.contentEquals(rsaNonce)
+                val rsaRootSpki = sha256Hex(rsaChain.last().publicKey.encoded)
+                if (!rsaNonceOk) rsaMismatchReasons.add("rsa_nonce")
+                if (rsaRootSpki != rootSpki && !trustedRoots.contains(rsaRootSpki)) rsaMismatchReasons.add("rsa_root")
+                if (rsaParsed.deviceLocked != parsed.deviceLocked) rsaMismatchReasons.add("locked")
+                if (rsaParsed.verifiedBootState != parsed.verifiedBootState) rsaMismatchReasons.add("bootState")
+                if (vbk.isNotBlank() && !rsaParsed.verifiedBootKeyHex.isNullOrBlank() && rsaParsed.verifiedBootKeyHex.lowercase() != vbk) rsaMismatchReasons.add("vbk")
+                if (teeVbHash.isNotBlank() && !rsaParsed.verifiedBootHashHex.isNullOrBlank() && rsaParsed.verifiedBootHashHex.lowercase() != teeVbHash) rsaMismatchReasons.add("vbHash")
+                if (parsed.osPatchLevel != null && rsaParsed.osPatchLevel != null && rsaParsed.osPatchLevel != parsed.osPatchLevel) rsaMismatchReasons.add("osPatch")
+                if (parsed.bootPatchLevel != null && rsaParsed.bootPatchLevel != null && rsaParsed.bootPatchLevel != parsed.bootPatchLevel) rsaMismatchReasons.add("bootPatch")
+                if (rsaMismatchReasons.isEmpty()) "match(${rsaChain.size})" else "split(${rsaMismatchReasons.joinToString(",")})"
+            }
+
+            // Optional Device ID attestation check (API 31+, neutrally skips if unsupported by TEE)
+            val devIdMismatch = mutableListOf<String>()
+            val devIdStatus = if (Build.VERSION.SDK_INT >= 31) {
+                runCatching {
+                    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                    if (ks.containsAlias(DEVID_KEY_ALIAS)) ks.deleteEntry(DEVID_KEY_ALIAS)
+                    val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                    kpg.initialize(
+                        KeyGenParameterSpec.Builder(DEVID_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                            .setDigests(KeyProperties.DIGEST_SHA256)
+                            .setAttestationChallenge(nonce)
+                            .setDevicePropertiesAttestationIncluded(true)
+                            .build()
+                    )
+                    kpg.generateKeyPair()
+                    val dc = ks.getCertificateChain(DEVID_KEY_ALIAS).firstOrNull() as? X509Certificate
+                    val dp = dc?.let { parseKeyDescription(it.getExtensionValue(ATTESTATION_OID)) }
+                    if (dp != null) {
+                        dp.idBrand?.let { if (!it.equals(Build.BRAND, true)) devIdMismatch.add("brand=$it") }
+                        dp.idDevice?.let { if (!it.equals(Build.DEVICE, true)) devIdMismatch.add("device=$it") }
+                        dp.idModel?.let { if (!it.equals(Build.MODEL, true)) devIdMismatch.add("model=$it") }
+                        dp.idManufacturer?.let { if (!it.equals(Build.MANUFACTURER, true)) devIdMismatch.add("mfr=$it") }
+                        if (devIdMismatch.isEmpty()) "match" else "mismatch(${devIdMismatch.joinToString(",")})"
+                    } else "absent"
+                }.getOrElse { "unsupported" }
+            } else "n/a"
+
+            val deepMeta = "attV=${parsed.attestationVersion} kmV=${parsed.keymasterVersion} kmSec=$kmSec " +
+                "origin=${parsed.origin ?: "?"} osV=${parsed.osVersion ?: "?"} " +
+                "vbk=${if (vbk.length >= 12) "${vbk.take(12)}…" else vbk.ifBlank { "absent" }} " +
+                "modHash=${parsed.moduleHashHex?.take(12)?.let { "$it…" } ?: "none"} " +
+                "skew=${skewMs}ms rsa=$rsaStatus devId=$devIdStatus"
+
+            when {
+                parsed.securityLevel >= 1 && kmSec in 0..0 -> {
+                    penalty += 40
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.ERROR,
+                            "KM Downgrade",
+                            "attestationSecurityLevel=${parsed.securityLevel} contradicts Software keymasterSecurityLevel=$kmSec · $deepMeta."
+                        )
+                    )
+                }
+                originBad -> {
+                    penalty += 48
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.ERROR,
+                            "Imported Key",
+                            "Attestation origin=${parsed.origin} (expected 0=GENERATED) · $deepMeta."
+                        )
+                    )
+                }
+                vbkZero || vbkBadLen -> {
+                    penalty += 45
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.ERROR,
+                            "Fake VBK",
+                            "Invalid RootOfTrust.verifiedBootKey (len=${vbk.length / 2}B, allZero=$vbkZero) · $deepMeta."
+                        )
+                    )
+                }
+                rsaMismatchReasons.isNotEmpty() || devIdMismatch.isNotEmpty() -> {
+                    penalty += 42
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.ERROR,
+                            "Keybox Split",
+                            "EC/RSA or Device-ID attestation diverged (${(rsaMismatchReasons + devIdMismatch).joinToString(", ")}) · $deepMeta."
+                        )
+                    )
+                }
+                skewBad -> {
+                    penalty += 20
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.WARN,
+                            "Time Skew",
+                            "TEE creationDateTime differs from system clock by ${skewMs / 1000}s · $deepMeta."
+                        )
+                    )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "KeyMint Deep Check",
+                            CheckStatus.OK,
+                            if (rsaStatus.startsWith("match")) "Verified" else "Consistent",
+                            "Hardware origin, security levels, VBK & dual-key checks clean · $deepMeta."
+                        )
+                    )
+                }
+            }
+
+            // 6. Optional backend server verification
             val cleanUrl = serverUrl.trim()
             if (cleanUrl.startsWith("https://")) {
                 val serverRes = postAttestation(cleanUrl, nonce, chain)
@@ -596,19 +745,31 @@ object Phase3Attestation {
         bytes.joinToString("") { "%02x".format(it) }
 
     private data class KeyDesc(
+        val attestationVersion: Int = -1,
         val securityLevel: Int = -1,
+        val keymasterVersion: Int = -1,
+        val keymasterSecurityLevel: Int = -1,
         val challenge: ByteArray? = null,
+        val creationDateTimeMs: Long? = null,
+        val origin: Int? = null,
+        val osVersion: Int? = null,
+        val verifiedBootKeyHex: String? = null,
         val deviceLocked: Boolean? = null,
         val verifiedBootState: Int = -1,
         val verifiedBootHashHex: String? = null,
         val osPatchLevel: Int? = null,
         val vendorPatchLevel: Int? = null,
         val bootPatchLevel: Int? = null,
+        val moduleHashHex: String? = null,
+        val idBrand: String? = null,
+        val idDevice: String? = null,
+        val idManufacturer: String? = null,
+        val idModel: String? = null,
         val appPackages: List<String> = emptyList(),
         val appSigDigestsHex: Set<String> = emptySet()
     )
 
-    // Full ASN.1 DER reader for Android KeyDescription (tags 704, 706, 709, 718, 719)
+    // Full ASN.1 DER reader for Android KeyDescription (tags 701, 702, 704, 705, 706, 709, 710/711/716/717, 718, 719, 724)
     private fun parseKeyDescription(extBytes: ByteArray?): KeyDesc {
         if (extBytes == null || extBytes.isEmpty()) return KeyDesc()
         return runCatching {
@@ -617,15 +778,27 @@ object Phase3Attestation {
             val seq = Der.read(outer.value, 0) ?: return KeyDesc()
             if (seq.tag != 0x30) return KeyDesc()
             val elems = Der.children(seq.value)
+            val attVer = if (elems.isNotEmpty()) Der.intVal(elems[0].value) else -1
             val secLevel = if (elems.size > 1) Der.intVal(elems[1].value) else -1
+            val kmVer = if (elems.size > 2) Der.intVal(elems[2].value) else -1
+            val kmSec = if (elems.size > 3) Der.intVal(elems[3].value) else -1
             val challenge = if (elems.size > 4 && elems[4].tag == 0x04) elems[4].value else null
 
+            var creationMs: Long? = null
+            var origin: Int? = null
+            var osVer: Int? = null
+            var vbkHex: String? = null
             var locked: Boolean? = null
             var bootState = -1
             var bootHashHex: String? = null
             var osPatch: Int? = null
             var vendorPatch: Int? = null
             var bootPatch: Int? = null
+            var moduleHashHex: String? = null
+            var idBrand: String? = null
+            var idDevice: String? = null
+            var idMfr: String? = null
+            var idModel: String? = null
             val appPkgs = mutableListOf<String>()
             val appSigs = mutableSetOf<String>()
 
@@ -635,9 +808,14 @@ object Phase3Attestation {
                     if (!entry.constructed) continue
                     val inner = Der.read(entry.value, 0) ?: continue
                     when (entry.tagNum) {
+                        701 -> if (creationMs == null) creationMs = Der.longVal(inner.value)
+                        702 -> if (origin == null) origin = Der.intVal(inner.value)
                         704 -> if (locked == null && inner.tag == 0x30) {
                             val rc = Der.children(inner.value)
                             if (rc.size >= 3) {
+                                if (rc[0].tag == 0x04 && rc[0].value.isNotEmpty()) {
+                                    vbkHex = bytesToHex(rc[0].value)
+                                }
                                 locked = rc[1].value.firstOrNull()?.let { it != 0.toByte() }
                                 bootState = Der.intVal(rc[2].value)
                                 if (rc.size >= 4 && rc[3].tag == 0x04) {
@@ -645,9 +823,15 @@ object Phase3Attestation {
                                 }
                             }
                         }
+                        705 -> if (osVer == null) osVer = Der.intVal(inner.value)
                         706 -> if (osPatch == null) osPatch = Der.intVal(inner.value)
+                        710 -> if (idBrand == null && inner.tag == 0x04) idBrand = String(inner.value, Charsets.UTF_8)
+                        711 -> if (idDevice == null && inner.tag == 0x04) idDevice = String(inner.value, Charsets.UTF_8)
+                        716 -> if (idMfr == null && inner.tag == 0x04) idMfr = String(inner.value, Charsets.UTF_8)
+                        717 -> if (idModel == null && inner.tag == 0x04) idModel = String(inner.value, Charsets.UTF_8)
                         718 -> if (vendorPatch == null) vendorPatch = Der.intVal(inner.value)
                         719 -> if (bootPatch == null) bootPatch = Der.intVal(inner.value)
+                        724 -> if (moduleHashHex == null && inner.tag == 0x04) moduleHashHex = bytesToHex(inner.value)
                         709 -> if (inner.tag == 0x04 && appPkgs.isEmpty()) {
                             val appSeq = Der.read(inner.value, 0)
                             if (appSeq != null && appSeq.tag == 0x30) {
@@ -670,7 +854,30 @@ object Phase3Attestation {
                     }
                 }
             }
-            KeyDesc(secLevel, challenge, locked, bootState, bootHashHex, osPatch, vendorPatch, bootPatch, appPkgs, appSigs)
+            KeyDesc(
+                attestationVersion = attVer,
+                securityLevel = secLevel,
+                keymasterVersion = kmVer,
+                keymasterSecurityLevel = kmSec,
+                challenge = challenge,
+                creationDateTimeMs = creationMs,
+                origin = origin,
+                osVersion = osVer,
+                verifiedBootKeyHex = vbkHex,
+                deviceLocked = locked,
+                verifiedBootState = bootState,
+                verifiedBootHashHex = bootHashHex,
+                osPatchLevel = osPatch,
+                vendorPatchLevel = vendorPatch,
+                bootPatchLevel = bootPatch,
+                moduleHashHex = moduleHashHex,
+                idBrand = idBrand,
+                idDevice = idDevice,
+                idManufacturer = idMfr,
+                idModel = idModel,
+                appPackages = appPkgs,
+                appSigDigestsHex = appSigs
+            )
         }.getOrDefault(KeyDesc())
     }
 
@@ -718,6 +925,12 @@ object Phase3Attestation {
         fun intVal(bytes: ByteArray): Int {
             var v = 0
             for (b in bytes) v = (v shl 8) or (b.toInt() and 0xFF)
+            return v
+        }
+
+        fun longVal(bytes: ByteArray): Long {
+            var v = 0L
+            for (b in bytes) v = (v shl 8) or (b.toLong() and 0xFFL)
             return v
         }
     }
