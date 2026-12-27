@@ -1,6 +1,8 @@
 package com.arundharamods.detector
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -960,6 +962,36 @@ fun ArundharaModsApp() {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/arundhara")))
                             }
+                        }
+
+                        AboutLinkRow(
+                            label = "Donate · UPI",
+                            value = "arundhara@upi →",
+                            colors = colors
+                        ) {
+                            val upiId = "arundhara@upi"
+                            val upiUri = Uri.parse("upi://pay?pa=$upiId&pn=Arundhara%20Mods&tn=Support%20Arundhara%20Mods&cu=INR")
+                            suppressResumeIntro[0] = true
+                            val launched = runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, upiUri))
+                            }.isSuccess
+                            if (!launched) {
+                                suppressResumeIntro[0] = false
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("UPI ID", upiId))
+                                Toast.makeText(context, "Copied UPI ID: $upiId", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        AboutLinkRow(
+                            label = "Copy UPI ID",
+                            value = "Copy",
+                            colors = colors
+                        ) {
+                            val upiId = "arundhara@upi"
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("UPI ID", upiId))
+                            Toast.makeText(context, "Copied: $upiId", Toast.LENGTH_SHORT).show()
                         }
 
                         AboutLinkRow(
