@@ -5,16 +5,23 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.arundharamods.detector.checks.DesignStyle
@@ -56,9 +63,24 @@ data class AppColors(
     val dark: Boolean
 )
 
+/** Material3 Switch colors derived from the active app palette (works with dynamic Material You colors too). */
+@Composable
+fun themedSwitchColors(colors: AppColors): SwitchColors {
+    val onThumb = if (colors.seed.luminance() > 0.45f) Color(0xFF110D10) else Color(0xFFFDF8FA)
+    return SwitchDefaults.colors(
+        checkedThumbColor = onThumb,
+        checkedTrackColor = colors.seed,
+        checkedBorderColor = colors.seed,
+        uncheckedThumbColor = colors.muted,
+        uncheckedTrackColor = colors.surfaceSoft,
+        uncheckedBorderColor = colors.border
+    )
+}
+
 /**
- * Applies either crisp matte surface styling (Calm / Material You) or true layered
- * frosted Soft Glass styling (tinted translucency + top-edge specular highlight).
+ * Applies either crisp matte surface styling (Calm / Material You) or an iOS-style
+ * layered Liquid Glass surface for Soft Glass: tinted translucency, internal color
+ * refraction, top specular bloom, luminous rim, inner glow and soft colored shadow.
  */
 fun Modifier.appCardSurface(
     colors: AppColors,
@@ -68,19 +90,83 @@ fun Modifier.appCardSurface(
 ): Modifier {
     val base = this.clip(shape)
     return if (colors.isGlass && !useSolidFallback) {
+        val dark = colors.dark
+        val shadowAmbient = if (dark) Color.Black.copy(alpha = 0.55f) else colors.seed.copy(alpha = 0.24f)
+        val shadowSpot = if (dark) Color.Black.copy(alpha = 0.45f) else colors.seed.copy(alpha = 0.18f)
         base
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(colors.glassTopSheen, colors.surface)
+            .shadow(
+                elevation = if (dark) 10.dp else 12.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = shadowAmbient,
+                spotColor = shadowSpot
+            )
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val w = size.width
+                val h = size.height
+                val baseFill = Brush.linearGradient(
+                    0f to colors.glassTopSheen,
+                    0.44f to colors.surface,
+                    1f to colors.surface,
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h)
                 )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(colors.glassEdgeTop, borderColor.copy(alpha = 0.72f))
-                ),
-                shape = shape
-            )
+                val seedRefraction = Brush.radialGradient(
+                    colors = listOf(
+                        colors.seed.copy(alpha = if (dark) 0.26f else 0.16f),
+                        colors.seed.copy(alpha = if (dark) 0.08f else 0.04f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.12f, h * 0.02f),
+                    radius = w * 0.85f
+                )
+                val seed2Refraction = Brush.radialGradient(
+                    colors = listOf(
+                        colors.seed2.copy(alpha = if (dark) 0.22f else 0.13f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.94f, h * 0.92f),
+                    radius = w * 0.82f
+                )
+                val topSheen = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.20f else 0.42f),
+                    0.34f to Color.White.copy(alpha = if (dark) 0.05f else 0.12f),
+                    0.62f to Color.Transparent,
+                    startY = 0f,
+                    endY = h
+                )
+                val bottomShade = Brush.verticalGradient(
+                    0.68f to Color.Transparent,
+                    1f to (if (dark) Color.Black.copy(alpha = 0.24f) else colors.seed.copy(alpha = 0.08f)),
+                    startY = 0f,
+                    endY = h
+                )
+                val rim = Brush.linearGradient(
+                    0f to colors.glassEdgeTop,
+                    0.34f to colors.glassEdgeTop.copy(alpha = if (dark) 0.28f else 0.55f),
+                    0.68f to borderColor.copy(alpha = 0.38f),
+                    1f to colors.seed.copy(alpha = if (dark) 0.40f else 0.30f),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h)
+                )
+                val innerRim = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.22f else 0.62f),
+                    0.45f to Color.Transparent,
+                    1f to Color.White.copy(alpha = if (dark) 0.04f else 0.14f),
+                    startY = 0f,
+                    endY = h
+                )
+                onDrawBehind {
+                    drawRect(brush = baseFill)
+                    drawRect(brush = seedRefraction)
+                    drawRect(brush = seed2Refraction)
+                    drawRect(brush = topSheen)
+                    drawRect(brush = bottomShade)
+                    drawOutline(outline, brush = rim, style = Stroke(width = 1.35.dp.toPx()))
+                    drawOutline(outline, brush = innerRim, style = Stroke(width = 0.75.dp.toPx()))
+                }
+            }
     } else {
         base
             .background(if (useSolidFallback) colors.surfaceSolid else colors.surface)
@@ -89,8 +175,67 @@ fun Modifier.appCardSurface(
 }
 
 /**
- * Soft radial ambient backdrop orbs so translucent Soft Glass cards show visible depth
- * across all Android versions (API 26–36+).
+ * iOS-style tinted Liquid Glass accent for primary buttons & selected pills.
+ * Matte styles keep the original flat seed fill.
+ */
+fun Modifier.appAccentSurface(colors: AppColors, shape: Shape): Modifier {
+    if (!colors.isGlass) {
+        return this.clip(shape).background(colors.seed)
+    }
+    val dark = colors.dark
+    val top = lerp(colors.seed, Color.White, if (dark) 0.24f else 0.20f)
+    val bottom = lerp(colors.seed, Color.Black, if (dark) 0.28f else 0.14f)
+    return this
+        .shadow(
+            elevation = 9.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = colors.seed.copy(alpha = 0.34f),
+            spotColor = colors.seed.copy(alpha = 0.28f)
+        )
+        .clip(shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val w = size.width
+            val h = size.height
+            val body = Brush.verticalGradient(
+                0f to top,
+                0.46f to colors.seed,
+                1f to bottom,
+                startY = 0f,
+                endY = h
+            )
+            val gloss = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.34f),
+                0.48f to Color.White.copy(alpha = 0.06f),
+                0.55f to Color.Transparent,
+                startY = 0f,
+                endY = h
+            )
+            val bloom = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
+                center = Offset(w * 0.22f, 0f),
+                radius = w * 0.58f
+            )
+            val rim = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.92f),
+                0.45f to Color.White.copy(alpha = 0.24f),
+                1f to colors.seed.copy(alpha = 0.45f),
+                startY = 0f,
+                endY = h
+            )
+            onDrawBehind {
+                drawRect(brush = body)
+                drawRect(brush = bloom)
+                drawRect(brush = gloss)
+                drawOutline(outline, brush = rim, style = Stroke(width = 1.15.dp.toPx()))
+            }
+        }
+}
+
+/**
+ * Rich, soft-focus colored ambient field behind Liquid Glass cards. The saturated
+ * layered orbs show through translucent glass and get refracted again per card.
  */
 @Composable
 fun GlassAmbientBackdrop(colors: AppColors, modifier: Modifier = Modifier) {
@@ -98,36 +243,68 @@ fun GlassAmbientBackdrop(colors: AppColors, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val orbAlpha1 = if (colors.dark) 0.24f else 0.16f
-        val orbAlpha2 = if (colors.dark) 0.18f else 0.13f
-        val orbAlpha3 = if (colors.dark) 0.14f else 0.10f
+        val dark = colors.dark
+        val a1 = if (dark) 0.36f else 0.25f
+        val a2 = if (dark) 0.30f else 0.20f
+        val a3 = if (dark) 0.22f else 0.14f
+        val a4 = if (dark) 0.16f else 0.11f
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.seed.copy(alpha = orbAlpha1), Color.Transparent),
-                center = Offset(w * 0.16f, h * 0.14f),
-                radius = w * 0.78f
+                colors = listOf(colors.seed.copy(alpha = a1), colors.seed.copy(alpha = a1 * 0.35f), Color.Transparent),
+                center = Offset(w * 0.08f, h * 0.08f),
+                radius = w * 0.95f
             ),
-            radius = w * 0.78f,
-            center = Offset(w * 0.16f, h * 0.14f)
+            radius = w * 0.95f,
+            center = Offset(w * 0.08f, h * 0.08f)
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.seed2.copy(alpha = orbAlpha2), Color.Transparent),
-                center = Offset(w * 0.88f, h * 0.42f),
+                colors = listOf(colors.seed2.copy(alpha = a2), colors.seed2.copy(alpha = a2 * 0.30f), Color.Transparent),
+                center = Offset(w * 1.02f, h * 0.30f),
+                radius = w * 0.88f
+            ),
+            radius = w * 0.88f,
+            center = Offset(w * 1.02f, h * 0.30f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(colors.pass.copy(alpha = a3), Color.Transparent),
+                center = Offset(w * 0.18f, h * 0.84f),
+                radius = w * 0.80f
+            ),
+            radius = w * 0.80f,
+            center = Offset(w * 0.18f, h * 0.84f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(colors.seed.copy(alpha = a4), Color.Transparent),
+                center = Offset(w * 0.92f, h * 0.72f),
                 radius = w * 0.72f
             ),
             radius = w * 0.72f,
-            center = Offset(w * 0.88f, h * 0.42f)
+            center = Offset(w * 0.92f, h * 0.72f)
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(colors.pass.copy(alpha = orbAlpha3), Color.Transparent),
-                center = Offset(w * 0.25f, h * 0.82f),
-                radius = w * 0.68f
+                colors = listOf(Color.White.copy(alpha = if (dark) 0.10f else 0.42f), Color.Transparent),
+                center = Offset(w * 0.34f, h * 0.01f),
+                radius = w * 0.72f
             ),
-            radius = w * 0.68f,
-            center = Offset(w * 0.25f, h * 0.82f)
+            radius = w * 0.72f,
+            center = Offset(w * 0.34f, h * 0.01f)
+        )
+        // Diagonal liquid light ribbon
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.White.copy(alpha = if (dark) 0.05f else 0.16f),
+                    Color.Transparent
+                ),
+                start = Offset(0f, h * 0.20f),
+                end = Offset(w, h * 0.48f)
+            )
         )
     }
 }
@@ -173,26 +350,26 @@ fun rememberAppColors(
     } else if (palette == PalettePreset.ROSE) {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF1D1419), seed, 0.14f).copy(alpha = 0.66f)
+                lerp(Color(0xFF1B1217), seed, 0.17f).copy(alpha = 0.52f)
             } else {
-                lerp(Color.White, seed, 0.08f).copy(alpha = 0.72f)
+                lerp(Color.White, seed, 0.10f).copy(alpha = 0.50f)
             }
             surfaceSolid = if (dark) Color(0xFF1E161B) else Color(0xFFFFFAFC)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF281D24), seed, 0.12f).copy(alpha = 0.76f)
+                lerp(Color(0xFF2B1D25), seed, 0.18f).copy(alpha = 0.55f)
             } else {
-                lerp(Color(0xFFF6ECF0), seed, 0.06f).copy(alpha = 0.78f)
+                lerp(Color.White, seed, 0.13f).copy(alpha = 0.55f)
             }
-            border = if (dark) Color(0xFF533B48).copy(alpha = 0.72f) else Color(0xFFE4CAD6).copy(alpha = 0.85f)
+            border = if (dark) Color(0xFF6A4C5D).copy(alpha = 0.55f) else Color(0xFFE4C7D5).copy(alpha = 0.64f)
             glassTopSheen = if (dark) {
-                lerp(Color(0xFF2B1D25), Color.White, 0.08f).copy(alpha = 0.72f)
+                lerp(Color(0xFF35242F), Color.White, 0.10f).copy(alpha = 0.56f)
             } else {
-                Color.White.copy(alpha = 0.90f)
+                Color.White.copy(alpha = 0.72f)
             }
             glassEdgeTop = if (dark) {
-                lerp(Color.White, seed, 0.35f).copy(alpha = 0.28f)
+                lerp(Color.White, seed, 0.30f).copy(alpha = 0.42f)
             } else {
-                Color.White.copy(alpha = 0.95f)
+                Color.White.copy(alpha = 1f)
             }
         } else {
             surface = if (dark) lerp(Color(0xFF181316), seed, 0.02f) else lerp(Color.White, seed, 0.008f)
@@ -207,26 +384,26 @@ fun rememberAppColors(
     } else {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF161C24), seed, 0.13f).copy(alpha = 0.66f)
+                lerp(Color(0xFF141B24), seed, 0.16f).copy(alpha = 0.52f)
             } else {
-                lerp(Color.White, seed, 0.07f).copy(alpha = 0.74f)
+                lerp(Color.White, seed, 0.09f).copy(alpha = 0.50f)
             }
             surfaceSolid = if (dark) Color(0xFF181E27) else Color(0xFFFCFDFF)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF1F2733), seed, 0.10f).copy(alpha = 0.76f)
+                lerp(Color(0xFF232D3C), seed, 0.16f).copy(alpha = 0.55f)
             } else {
-                lerp(Color(0xFFEEF2F6), seed, 0.05f).copy(alpha = 0.78f)
+                lerp(Color.White, seed, 0.12f).copy(alpha = 0.55f)
             }
-            border = if (dark) Color(0xFF384556).copy(alpha = 0.72f) else Color(0xFFD2DAE6).copy(alpha = 0.85f)
+            border = if (dark) Color(0xFF4D6078).copy(alpha = 0.55f) else Color(0xFFD0DAE8).copy(alpha = 0.64f)
             glassTopSheen = if (dark) {
-                lerp(Color(0xFF222B38), Color.White, 0.08f).copy(alpha = 0.72f)
+                lerp(Color(0xFF2B384A), Color.White, 0.10f).copy(alpha = 0.56f)
             } else {
-                Color.White.copy(alpha = 0.90f)
+                Color.White.copy(alpha = 0.72f)
             }
             glassEdgeTop = if (dark) {
-                lerp(Color.White, seed, 0.35f).copy(alpha = 0.28f)
+                lerp(Color.White, seed, 0.30f).copy(alpha = 0.42f)
             } else {
-                Color.White.copy(alpha = 0.95f)
+                Color.White.copy(alpha = 1f)
             }
         } else {
             surface = if (dark) lerp(Color(0xFF13171D), seed, 0.01f) else lerp(Color.White, seed, 0.005f)
@@ -242,7 +419,7 @@ fun rememberAppColors(
 
     val radius = when (design) {
         DesignStyle.CALM -> 14f
-        DesignStyle.HYPEROS -> 22f
+        DesignStyle.HYPEROS -> 26f
         DesignStyle.MATERIAL -> 24f
     }
 
