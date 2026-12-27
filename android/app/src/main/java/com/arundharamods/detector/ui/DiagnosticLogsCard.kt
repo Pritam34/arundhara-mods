@@ -60,12 +60,11 @@ fun DiagnosticLogsCard(
 ) {
     var showPreview by remember { mutableStateOf(false) }
 
+    val cardShape = RoundedCornerShape(if (colors.isGlass) 22.dp else 16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.bg)
-            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
+            .appCardSurface(colors = colors, shape = cardShape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -261,7 +260,7 @@ fun DiagnosticLogsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Auto-POST after each scan", color = colors.muted, fontSize = 11.5.sp)
-                Switch(checked = autoUploadLogs, onCheckedChange = onAutoUploadChange)
+                Switch(checked = autoUploadLogs, onCheckedChange = onAutoUploadChange, colors = themedSwitchColors(colors))
             }
             Text(
                 text = "Posts JSON with maxLogs=30 to your own HTTPS relay/backend. No GitHub write token is stored inside this public APK.",

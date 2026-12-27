@@ -6,8 +6,8 @@ enum class PhaseState { IDLE, SCANNING, DONE }
 
 enum class DesignStyle(val label: String, val desc: String) {
     CALM("Calm", "Minimal flat hairlines, matte neutral surfaces, and one restrained accent."),
-    HYPEROS("Soft Glass", "Frosted translucent surfaces, ambient glow, and 22dp geometry."),
-    MATERIAL("Material You", "Android 12+ wallpaper colors or pick any calm preset below.")
+    HYPEROS("Soft Glass", "iOS-style Liquid Glass: frosted translucent cards, specular rims, ambient color refraction and soft depth."),
+    MATERIAL("Material You", "Uses Android 12+ wallpaper colors automatically — or tap a preset swatch to override.")
 }
 
 enum class PalettePreset(
