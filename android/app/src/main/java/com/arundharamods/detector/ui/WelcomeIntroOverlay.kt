@@ -60,13 +60,15 @@ private fun easeOutBack(x: Float): Float {
 
 /**
  * 5.2-second 5-act Bubu & Dudu articulated walking intro + theatrical zoom outro.
- * Mirrors the approved storyboard while running live integrity scans underneath.
+ * Mirrors the approved storyboard; reflects live scan state when a scan has already run,
+ * or finishes on a neutral "Ready to Scan" state when the app opens idle.
  */
 @Composable
 fun WelcomeIntroOverlay(
     colors: AppColors,
     scanFinishedClean: Boolean,
     scanFinishedFlagged: Boolean,
+    scanPending: Boolean = false,
     onOutroProgress: (Float) -> Unit,
     onFinished: () -> Unit,
     replayKey: Int = 0
@@ -185,7 +187,7 @@ fun WelcomeIntroOverlay(
 
                     val verdictCol = when {
                         isVerified && scanFinishedFlagged -> warnCol
-                        isVerified -> passCol
+                        isVerified && !scanPending -> passCol
                         else -> seed
                     }
                     val pct = if (isVerified) 100 else (clamp01(t / 4050f) * 99f).roundToInt()
@@ -555,6 +557,7 @@ fun WelcomeIntroOverlay(
                             inEasy -> "Scanning Apps & Hiders"
                             inMod -> "Probing Kernel & Syscalls"
                             inAdv -> "Verifying Hardware TEE"
+                            scanPending -> "Ready to Scan"
                             scanFinishedFlagged -> "Scan Complete"
                             else -> "All 3 Tiers Verified"
                         }
@@ -563,6 +566,7 @@ fun WelcomeIntroOverlay(
                             inEasy -> "40+ managers · HMA-OSS · UID 2000..11200"
                             inMod -> "faccessat · mountinfo · smaps · timing"
                             inAdv -> "Google Root SPKI · live CRL · vbmeta"
+                            scanPending -> "Tap Run the Test to begin full scan"
                             else -> "Opening live report dashboard…"
                         }
                         titlePaint.color = fg.toArgb()
@@ -593,18 +597,19 @@ fun WelcomeIntroOverlay(
                         monoNormalPaint.textAlign = android.graphics.Paint.Align.LEFT
                         drawContext.canvas.nativeCanvas.drawText(captionSub, 14f, 51f, monoNormalPaint)
 
-                        val p1Txt = if (isWalking) "○ APPS" else if (inEasy) "● APPS" else "✓ APPS"
-                        val p1Col = if (isWalking) offTxt else if (inEasy) seed else passCol
-                        val p2Txt = if (isWalking || inEasy) "○ KERNEL" else if (inMod) "● KERNEL" else "✓ KERNEL"
-                        val p2Col = if (isWalking || inEasy) offTxt else if (inMod) seed else passCol
+                        val pendingEnd = scanPending && isVerified
+                        val p1Txt = if (isWalking || pendingEnd) "○ APPS" else if (inEasy) "● APPS" else "✓ APPS"
+                        val p1Col = if (isWalking || pendingEnd) offTxt else if (inEasy) seed else passCol
+                        val p2Txt = if (isWalking || inEasy || pendingEnd) "○ KERNEL" else if (inMod) "● KERNEL" else "✓ KERNEL"
+                        val p2Col = if (isWalking || inEasy || pendingEnd) offTxt else if (inMod) seed else passCol
                         val p3Txt = when {
-                            isWalking || inEasy || inMod -> "○ TEE/CRL"
+                            isWalking || inEasy || inMod || pendingEnd -> "○ TEE/CRL"
                             inAdv -> "● TEE/CRL"
                             scanFinishedFlagged -> "! TEE/CRL"
                             else -> "✓ TEE/CRL"
                         }
                         val p3Col = when {
-                            isWalking || inEasy || inMod -> offTxt
+                            isWalking || inEasy || inMod || pendingEnd -> offTxt
                             inAdv -> seed
                             scanFinishedFlagged -> warnCol
                             else -> passCol

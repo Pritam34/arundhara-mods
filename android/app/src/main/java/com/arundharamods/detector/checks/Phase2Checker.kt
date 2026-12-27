@@ -14,7 +14,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 object Phase2Checker {
-    suspend fun run(context: Context): PhaseResult {
+    suspend fun run(
+        context: Context,
+        deep: Boolean = false,
+        onProgress: ((DeepScanProgress) -> Unit)? = null
+    ): PhaseResult {
         val items = mutableListOf<CheckItem>()
         var penalty = 0
 
@@ -520,6 +524,130 @@ object Phase2Checker {
             )
         }
 
+        // 7. Deep Full-Device Property, All-Library smaps, dl_iterate_phdr & 12x200 Syscall Audit (Full Scan)
+        if (deep && NativeBridge.isLoaded) {
+            onProgress?.invoke(DeepScanProgress(0.45f, 2, "Stage 3/6 · Full Property Sweep", "Scanning all readable system properties…"))
+            val fullProps = NativeBridge.parseKv(NativeBridge.probeFullSystemProps())
+            val isoDeep = withTimeoutOrNull(3000L) { queryIsolatedDeep(context) }
+            val isoProps = isoDeep?.fullProps?.let { NativeBridge.parseKv(it) }.orEmpty()
+
+            val totalProps = maxOf(fullProps["total_props"]?.toIntOrNull() ?: 0, isoProps["total_props"]?.toIntOrNull() ?: 0)
+            val svcHits = listOfNotNull(fullProps["svc_hits"]?.takeIf { it.isNotBlank() }, isoProps["svc_hits"]?.takeIf { it.isNotBlank() }).distinct().joinToString(" | ")
+            val modHits = listOfNotNull(fullProps["mod_hits"]?.takeIf { it.isNotBlank() }, isoProps["mod_hits"]?.takeIf { it.isNotBlank() }).distinct().joinToString(" | ")
+            val romHits = listOfNotNull(fullProps["rom_hits"]?.takeIf { it.isNotBlank() }, isoProps["rom_hits"]?.takeIf { it.isNotBlank() }).distinct().joinToString(" | ")
+            val dbgHits = listOfNotNull(fullProps["debug_hits"]?.takeIf { it.isNotBlank() }, isoProps["debug_hits"]?.takeIf { it.isNotBlank() }).distinct().joinToString(" | ")
+
+            when {
+                svcHits.isNotBlank() || modHits.isNotBlank() -> {
+                    penalty += 38
+                    items.add(
+                        CheckItem(
+                            "Deep Property Sweep",
+                            CheckStatus.ERROR,
+                            "Exposed",
+                            "Scanned $totalProps props (iso=${isoDeep != null}) · svc=[$svcHits] mod=[$modHits]."
+                        )
+                    )
+                }
+                romHits.isNotBlank() || dbgHits.isNotBlank() -> {
+                    penalty += 22
+                    items.add(
+                        CheckItem(
+                            "Deep Property Sweep",
+                            CheckStatus.WARN,
+                            "Modified",
+                            "Scanned $totalProps props · rom=[$romHits] debug=[$dbgHits]."
+                        )
+                    )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "Deep Property Sweep",
+                            CheckStatus.OK,
+                            "$totalProps Props",
+                            "Full __system_property_foreach sweep clean (in-process + iso=${isoDeep != null})."
+                        )
+                    )
+                }
+            }
+
+            onProgress?.invoke(DeepScanProgress(0.62f, 3, "Stage 4/6 · All-Lib smaps & PHDR", "Auditing every mapped system .so & COW pages…"))
+            val deepRt = NativeBridge.parseKv(NativeBridge.probeDeepRuntimeAndLibs())
+            val isoDeepRt = isoDeep?.deepRuntime?.let { NativeBridge.parseKv(it) }.orEmpty()
+            val libsScanned = maxOf(deepRt["libs_scanned"]?.toIntOrNull() ?: 0, isoDeepRt["libs_scanned"]?.toIntOrNull() ?: 0)
+            val phdrTotal = maxOf(deepRt["phdr_total"]?.toIntOrNull() ?: 0, isoDeepRt["phdr_total"]?.toIntOrNull() ?: 0)
+            val deepDirtyKb = maxOf(deepRt["dirty_exec_kb"]?.toIntOrNull() ?: 0, isoDeepRt["dirty_exec_kb"]?.toIntOrNull() ?: 0)
+            val deepDirtyLibs = listOfNotNull(
+                deepRt["dirty_libs"]?.takeIf { it.isNotBlank() },
+                isoDeepRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val phdrHits = listOfNotNull(
+                deepRt["phdr_hits"]?.takeIf { it.isNotBlank() },
+                isoDeepRt["phdr_hits"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val pathChecked = deepRt["deep_paths_checked"]?.toIntOrNull() ?: 0
+            val pathHits = deepRt["deep_path_hits"]?.toIntOrNull() ?: 0
+            val pathHitStr = deepRt["deep_hit_paths"].orEmpty()
+
+            onProgress?.invoke(DeepScanProgress(0.76f, 4, "Stage 5/6 · 12×200 Syscall Timing", "Measuring faccessat & stat latency baselines…"))
+            val dAdbF = deepRt["deep_adb_f_ns"]?.toLongOrNull() ?: 0L
+            val dSysF = deepRt["deep_sys_f_ns"]?.toLongOrNull() ?: 0L
+            val dNoneF = deepRt["deep_none_f_ns"]?.toLongOrNull() ?: 0L
+            val dAdbS = deepRt["deep_adb_s_ns"]?.toLongOrNull() ?: 0L
+            val dSysS = deepRt["deep_sys_s_ns"]?.toLongOrNull() ?: 0L
+            val dRefF = maxOf(dSysF, dNoneF)
+            val deepTimingNote = "fac=($dAdbF/$dSysF/${dNoneF}ns) stat=($dAdbS/${dSysS}ns)"
+            val subtleHook = dAdbF > 2200L && dRefF > 0L && dAdbF >= (dRefF * 2.1).toLong() && (dAdbF - dRefF) >= 2200L
+
+            when {
+                phdrHits.isNotBlank() || pathHits > 0 -> {
+                    penalty += 42
+                    items.add(
+                        CheckItem(
+                            "Deep Lib & Path Audit",
+                            CheckStatus.ERROR,
+                            "Detected",
+                            "libs=$libsScanned phdr=$phdrTotal paths=$pathChecked · phdr_hits=[$phdrHits] path_hits=[$pathHitStr] · $deepTimingNote."
+                        )
+                    )
+                }
+                deepDirtyKb > 0 -> {
+                    // Conservative WARN (not ERROR) until calibrated across stock devices for zero false positives
+                    penalty += 18
+                    items.add(
+                        CheckItem(
+                            "Deep Lib & Path Audit",
+                            CheckStatus.WARN,
+                            "COW ${deepDirtyKb}kB",
+                            "All-lib smaps found Private_Dirty on $deepDirtyLibs (libs=$libsScanned, phdr=$phdrTotal, $deepTimingNote) — verify on stock device before calibrating."
+                        )
+                    )
+                }
+                subtleHook -> {
+                    penalty += 18
+                    items.add(
+                        CheckItem(
+                            "Deep Lib & Path Audit",
+                            CheckStatus.WARN,
+                            "Subtle Latency",
+                            "12×200 median faccessat(/data/adb) elevated vs baseline · $deepTimingNote (libs=$libsScanned, phdr=$phdrTotal, paths=$pathChecked)."
+                        )
+                    )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "Deep Lib & Path Audit",
+                            CheckStatus.OK,
+                            "$libsScanned Libs",
+                            "All-lib smaps, dl_iterate_phdr ($phdrTotal), $pathChecked paths & 12×200 timing clean · $deepTimingNote."
+                        )
+                    )
+                }
+            }
+        }
+
         val score = (100 - penalty).coerceIn(5, 99)
         val clean = score >= 85 && items.none {
             it.status == CheckStatus.ERROR || (it.status == CheckStatus.WARN && it.title.startsWith("Kernel"))
@@ -550,6 +678,52 @@ object Phase2Checker {
                         }
                     }
                     val req = Message.obtain(null, IsolatedProbeService.MSG_SCAN_MOUNTS).apply {
+                        replyTo = Messenger(replyHandler)
+                    }
+                    runCatching { remote.send(req) }.onFailure {
+                        runCatching { context.unbindService(conn) }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+            val intent = Intent(context, IsolatedProbeService::class.java)
+            bound = runCatching {
+                context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+            }.getOrDefault(false)
+            if (!bound && cont.isActive) {
+                cont.resume(null)
+            }
+            cont.invokeOnCancellation {
+                if (bound) runCatching { context.unbindService(conn) }
+            }
+        }
+
+    private data class IsolatedDeepBundle(val deepRuntime: String?, val fullProps: String?)
+
+    private suspend fun queryIsolatedDeep(context: Context): IsolatedDeepBundle? =
+        suspendCancellableCoroutine { cont ->
+            var bound = false
+            lateinit var conn: ServiceConnection
+            conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    val remote = Messenger(service)
+                    val replyHandler = object : Handler(Looper.getMainLooper()) {
+                        override fun handleMessage(msg: Message) {
+                            if (msg.what == IsolatedProbeService.MSG_DEEP_SCAN_REPLY) {
+                                val res = IsolatedDeepBundle(
+                                    deepRuntime = msg.data.getString(IsolatedProbeService.KEY_DEEP_RUNTIME),
+                                    fullProps = msg.data.getString(IsolatedProbeService.KEY_FULL_PROPS)
+                                )
+                                runCatching { context.unbindService(conn) }
+                                if (cont.isActive) cont.resume(res)
+                            }
+                        }
+                    }
+                    val req = Message.obtain(null, IsolatedProbeService.MSG_DEEP_SCAN).apply {
                         replyTo = Messenger(replyHandler)
                     }
                     runCatching { remote.send(req) }.onFailure {

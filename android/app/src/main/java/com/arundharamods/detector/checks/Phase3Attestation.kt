@@ -35,6 +35,7 @@ object Phase3Attestation {
     private const val KEY_ALIAS = "arundhara_attest_key_v1"
     private const val RSA_KEY_ALIAS = "arundhara_attest_rsa_v1"
     private const val DEVID_KEY_ALIAS = "arundhara_attest_devid_v1"
+    private const val SB_KEY_ALIAS = "arundhara_attest_sb_v1"
     private const val ATTESTATION_OID = "1.3.6.1.4.1.11129.2.1.17"
     private const val GOOGLE_CRL_URL = "https://android.googleapis.com/attestation/status"
     private const val GOOGLE_ROOTS_URL = "https://android.googleapis.com/attestation/root"
@@ -69,7 +70,15 @@ object Phase3Attestation {
         return soc.ifBlank { "SoC" }
     }
 
-    fun run(context: Context, serverUrl: String): PhaseResult {
+    fun run(
+        context: Context,
+        serverUrl: String,
+        deep: Boolean = false,
+        onProgress: ((DeepScanProgress) -> Unit)? = null
+    ): PhaseResult {
+        if (deep) {
+            onProgress?.invoke(DeepScanProgress(0.84f, 5, "Stage 6/6 · Deep KeyStore & TEE", "Cross-checking EC, RSA, Device ID & StrongBox…"))
+        }
         val items = mutableListOf<CheckItem>()
         var penalty = 0
 
@@ -537,7 +546,109 @@ object Phase3Attestation {
                 }
             }
 
-            // 6. Optional backend server verification
+            // 6. Deep KeyStore Repeatability + StrongBox Cross-Check (Full Scan)
+            if (deep) {
+                val latencies = mutableListOf<Long>()
+                var noncesOk = true
+                var vbkConsistent = true
+                var monotonicOk = true
+                var prevCreated = parsed.creationDateTimeMs ?: 0L
+                for (i in 1..3) {
+                    val alias = "arundhara_attest_deep_$i"
+                    val sn = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                    val t0 = System.nanoTime()
+                    val sc = runCatching {
+                        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        if (ks.containsAlias(alias)) ks.deleteEntry(alias)
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(sn)
+                                .build()
+                        )
+                        kpg.generateKeyPair()
+                        ks.getCertificateChain(alias).firstOrNull() as? X509Certificate
+                    }.getOrNull()
+                    latencies.add((System.nanoTime() - t0) / 1_000_000L)
+                    val sp = sc?.let { parseKeyDescription(it.getExtensionValue(ATTESTATION_OID)) }
+                    if (sp == null || sp.challenge?.contentEquals(sn) != true) noncesOk = false
+                    if (sp != null && vbk.isNotBlank() && !sp.verifiedBootKeyHex.isNullOrBlank() && sp.verifiedBootKeyHex.lowercase() != vbk) {
+                        vbkConsistent = false
+                    }
+                    val cr = sp?.creationDateTimeMs
+                    if (cr != null) {
+                        if (prevCreated > 0L && cr < prevCreated - 2000L) monotonicOk = false
+                        prevCreated = maxOf(prevCreated, cr)
+                    }
+                }
+                val sortedLat = latencies.sorted()
+                val medLatMs = sortedLat.getOrElse(sortedLat.size / 2) { 0L }
+
+                val sbStatus = if (Build.VERSION.SDK_INT >= 28) {
+                    runCatching {
+                        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        if (ks.containsAlias(SB_KEY_ALIAS)) ks.deleteEntry(SB_KEY_ALIAS)
+                        val sbn = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(SB_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(sbn)
+                                .setIsStrongBoxBacked(true)
+                                .build()
+                        )
+                        kpg.generateKeyPair()
+                        val sbCert = ks.getCertificateChain(SB_KEY_ALIAS).firstOrNull() as? X509Certificate
+                        val sbP = sbCert?.let { parseKeyDescription(it.getExtensionValue(ATTESTATION_OID)) }
+                        if (sbP == null) "absent"
+                        else if (sbP.deviceLocked != parsed.deviceLocked || sbP.verifiedBootState != parsed.verifiedBootState ||
+                            (teeVbHash.isNotBlank() && !sbP.verifiedBootHashHex.isNullOrBlank() && sbP.verifiedBootHashHex.lowercase() != teeVbHash)
+                        ) "mismatch"
+                        else "match"
+                    }.getOrElse { "unavailable" }
+                } else "n/a"
+
+                onProgress?.invoke(DeepScanProgress(0.98f, 5, "Stage 6/6 · Deep KeyStore & TEE", "Finalizing full device report…"))
+                when {
+                    !noncesOk || !vbkConsistent || sbStatus == "mismatch" -> {
+                        penalty += 42
+                        items.add(
+                            CheckItem(
+                                "Deep KeyStore Audit",
+                                CheckStatus.ERROR,
+                                "Anomaly",
+                                "3-sample EC + StrongBox check failed (noncesOk=$noncesOk, vbkOk=$vbkConsistent, sb=$sbStatus, medLat=${medLatMs}ms)."
+                            )
+                        )
+                    }
+                    !monotonicOk -> {
+                        penalty += 18
+                        items.add(
+                            CheckItem(
+                                "Deep KeyStore Audit",
+                                CheckStatus.WARN,
+                                "Clock Jump",
+                                "Sequential attestation creationDateTime moved backwards (medLat=${medLatMs}ms, sb=$sbStatus)."
+                            )
+                        )
+                    }
+                    else -> {
+                        items.add(
+                            CheckItem(
+                                "Deep KeyStore Audit",
+                                CheckStatus.OK,
+                                "Verified",
+                                "3x EC nonce/VBK/monotonic checks clean · medLat=${medLatMs}ms · StrongBox=$sbStatus."
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 7. Optional backend server verification
             val cleanUrl = serverUrl.trim()
             if (cleanUrl.startsWith("https://")) {
                 val serverRes = postAttestation(cleanUrl, nonce, chain)

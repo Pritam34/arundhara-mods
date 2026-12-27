@@ -36,6 +36,13 @@ data class CheckItem(
     val detail: String
 )
 
+data class DeepScanProgress(
+    val fraction: Float = 0f,
+    val stageIndex: Int = 0, // 0..5 -> PKGS, UIDS, PROPS, SMAPS, SYSCALL, TEE
+    val stageLabel: String = "",
+    val detail: String = ""
+)
+
 data class PhaseResult(
     val score: Int,
     val clean: Boolean,

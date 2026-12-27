@@ -75,10 +75,18 @@ object Phase1Checker {
     )
 
     @Suppress("DEPRECATION")
-    fun run(context: Context): PhaseResult {
+    fun run(
+        context: Context,
+        deep: Boolean = false,
+        onProgress: ((DeepScanProgress) -> Unit)? = null
+    ): PhaseResult {
+        val tStartMs = SystemClock.elapsedRealtime()
         val pm = context.packageManager
         val items = mutableListOf<CheckItem>()
         var penalty = 0
+        if (deep) {
+            onProgress?.invoke(DeepScanProgress(0.03f, 0, "Stage 1/6 · Full Package Audit", "Enumerating managers, metadata & native libs…"))
+        }
 
         // 1. Known Root / Hider Manager Packages
         val foundPkgs = mutableListOf<String>()
@@ -164,13 +172,26 @@ object Phase1Checker {
             .toSet()
 
         // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
-        // Covers UID 2000 (com.android.shell) plus user app range 10000..11500
+        val maxUid = if (deep) 19999 else 11500
         val uidLeaks = mutableSetOf<String>()
         val shellUidPkgs = runCatching { pm.getPackagesForUid(2000)?.toList().orEmpty() }.getOrDefault(emptyList())
         for (p in shellUidPkgs) {
             if (p.isNotBlank() && pkgs.size > 40 && !knownVisiblePkgs.contains(p)) uidLeaks.add(p)
         }
-        for (uid in 10000..11500) {
+        var uidsChecked = 1
+        for (uid in 10000..maxUid) {
+            uidsChecked++
+            if (deep && uid % 500 == 0) {
+                val frac = 0.22f + 0.14f * ((uid - 10000).toFloat() / (maxUid - 10000).toFloat())
+                onProgress?.invoke(
+                    DeepScanProgress(
+                        fraction = frac,
+                        stageIndex = 1,
+                        stageLabel = "Stage 2/6 · Full UID Sweep",
+                        detail = "Swept $uidsChecked / ${maxUid - 10000 + 2} UIDs (${uidLeaks.size} leaks)"
+                    )
+                )
+            }
             val arr = runCatching { pm.getPackagesForUid(uid) }.getOrNull() ?: continue
             for (p in arr) {
                 if (p.isBlank() || knownVisiblePkgs.contains(p)) continue
@@ -472,6 +493,103 @@ object Phase1Checker {
                     "Detected ${powerTools.joinToString(", ")} — logged as info only."
                 )
             )
+        }
+
+        // 8. Deep Full-Package Audit (full scan: scans metadata, native libs, and repackaged labels)
+        if (deep) {
+            val allMeta = runCatching {
+                pm.getInstalledPackages(PackageManager.GET_META_DATA)
+            }.getOrDefault(emptyList())
+            val xposedMods = mutableListOf<String>()
+            val nativeLibHits = mutableListOf<String>()
+            val repackLabels = mutableListOf<String>()
+            val badNativePrefixes = listOf(
+                "libmagisk", "libbusybox", "libksud", "libkernelsu", "libapatch",
+                "libzygisk", "liblsplant", "libxposed", "libfrida", "libsusfs", "libtricky"
+            )
+            val labelTokens = listOf(
+                "magisk", "kernelsu", "ksunext", "sukisu", "resukisu", "finasu",
+                "yukisu", "kazesu", "originsu", "wildksu", "bakasu", "apatch",
+                "folkpatch", "hide my applist", "hma-oss", "lsposed", "tricky store", "shamiko"
+            )
+            val totalMeta = allMeta.size.coerceAtLeast(1)
+            allMeta.forEachIndexed { idx, pi ->
+                if (idx % 25 == 0) {
+                    val frac = 0.05f + 0.16f * (idx.toFloat() / totalMeta.toFloat())
+                    onProgress?.invoke(
+                        DeepScanProgress(
+                            fraction = frac,
+                            stageIndex = 0,
+                            stageLabel = "Stage 1/6 · Full Package Audit",
+                            detail = "Inspected ${idx + 1} / $totalMeta packages (metadata & .so libs)"
+                        )
+                    )
+                }
+                val ai = pi.applicationInfo ?: return@forEachIndexed
+                val isSystem = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                if (pi.packageName == context.packageName) return@forEachIndexed
+                val md = ai.metaData
+                if (md != null && (md.containsKey("xposedmodule") || md.containsKey("xposedminversion") || md.containsKey("lspatched"))) {
+                    xposedMods.add(pi.packageName)
+                }
+                if (!isSystem) {
+                    val libDir = ai.nativeLibraryDir
+                    if (!libDir.isNullOrBlank()) {
+                        runCatching {
+                            File(libDir).listFiles()?.forEach { f ->
+                                val nl = f.name.lowercase()
+                                if (badNativePrefixes.any { nl.startsWith(it) }) {
+                                    nativeLibHits.add("${pi.packageName}:${f.name}")
+                                }
+                            }
+                        }
+                    }
+                    val lbl = runCatching { pm.getApplicationLabel(ai).toString().lowercase() }.getOrDefault("")
+                    if (lbl.isNotBlank() && labelTokens.any { lbl.contains(it) }) {
+                        repackLabels.add("${pi.packageName} ($lbl)")
+                    }
+                }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - tStartMs
+            when {
+                nativeLibHits.isNotEmpty() || repackLabels.isNotEmpty() -> {
+                    penalty += 38
+                    val parts = buildList {
+                        if (nativeLibHits.isNotEmpty()) add("libs=${nativeLibHits.take(4).joinToString(",")}")
+                        if (repackLabels.isNotEmpty()) add("repack=${repackLabels.take(4).joinToString(",")}")
+                        if (xposedMods.isNotEmpty()) add("xposed=${xposedMods.take(4).joinToString(",")}")
+                    }
+                    items.add(
+                        CheckItem(
+                            "Deep Package Audit",
+                            CheckStatus.ERROR,
+                            "Suspicious",
+                            "Scanned ${allMeta.size} pkgs & $uidsChecked UIDs in ${elapsed}ms · ${parts.joinToString(" · ")}."
+                        )
+                    )
+                }
+                xposedMods.isNotEmpty() -> {
+                    penalty += 22
+                    items.add(
+                        CheckItem(
+                            "Deep Package Audit",
+                            CheckStatus.WARN,
+                            "${xposedMods.size} Xposed",
+                            "Found Xposed/LSPosed module metadata in: ${xposedMods.take(5).joinToString(", ")} (${allMeta.size} pkgs, $uidsChecked UIDs, ${elapsed}ms)."
+                        )
+                    )
+                }
+                else -> {
+                    items.add(
+                        CheckItem(
+                            "Deep Package Audit",
+                            CheckStatus.OK,
+                            "${allMeta.size} Pkgs",
+                            "Full metadata, nativeLibraryDir, label & $uidsChecked-UID sweep clean (${elapsed}ms)."
+                        )
+                    )
+                }
+            }
         }
 
         val score = (100 - penalty).coerceIn(5, 99)
