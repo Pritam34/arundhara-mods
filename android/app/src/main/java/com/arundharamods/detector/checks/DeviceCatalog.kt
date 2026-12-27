@@ -98,9 +98,9 @@ object DeviceCatalog {
 
         val candidates = linkedSetOf<String>()
         listOfNotNull(
-            hintName,
             market.takeIf { it.isNotBlank() },
             if (brand.isNotBlank() && market.isNotBlank() && !market.startsWith(brand, true)) "$brand $market" else null,
+            hintName,
             model.takeIf { it.isNotBlank() },
             if (brand.isNotBlank() && model.isNotBlank() && !model.startsWith(brand, true)) "$brand $model" else null
         ).forEach { raw ->
