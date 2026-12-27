@@ -381,20 +381,26 @@ object Phase1Checker {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
         }.getOrDefault("")
         val a11ySpoof = a11yLive > 0 && a11ySetting.isBlank()
-        val imeSpoof = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
+        val imeRestrictedOrBlank = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
         when {
-            a11ySpoof || imeSpoof -> {
-                penalty += 34
-                val reasons = buildList {
-                    if (a11ySpoof) add("accessibility live=$a11yLive vs Settings blank")
-                    if (imeSpoof) add("IME live=$imeLive vs Settings blank")
-                }.joinToString("; ")
+            a11ySpoof -> {
+                penalty += 20
                 items.add(
                     CheckItem(
                         "Settings Integrity",
-                        CheckStatus.ERROR,
-                        "Spoofed",
-                        "Live system services contradict Settings.Secure ($reasons) — HMA-OSS settings preset signature."
+                        CheckStatus.WARN,
+                        "A11y Diff",
+                        "Live Accessibility services ($a11yLive) contradict blank Settings.Secure — possible HMA-OSS accessibility preset spoofing."
+                    )
+                )
+            }
+            imeRestrictedOrBlank -> {
+                items.add(
+                    CheckItem(
+                        "Settings Integrity",
+                        CheckStatus.INFO,
+                        "Restricted",
+                        "IME Settings.Secure returned blank while live IME count=$imeLive (normal on Android 17 / HyperOS 4 privacy restrictions; info only)."
                     )
                 )
             }
