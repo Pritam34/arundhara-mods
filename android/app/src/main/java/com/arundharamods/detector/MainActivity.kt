@@ -92,6 +92,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.core.view.WindowCompat
 import com.arundharamods.detector.checks.BearMood
 import com.arundharamods.detector.checks.CheckItem
@@ -162,8 +163,8 @@ fun ArundharaModsApp() {
     val systemDark = isSystemInDarkTheme()
     var design by remember {
         mutableStateOf(
-            runCatching { DesignStyle.valueOf(prefs.getString("design_style", DesignStyle.HYPEROS.name).orEmpty()) }
-                .getOrDefault(DesignStyle.HYPEROS)
+            runCatching { DesignStyle.valueOf(prefs.getString("design_style", DesignStyle.CALM.name).orEmpty()) }
+                .getOrDefault(DesignStyle.CALM)
         )
     }
     var palette by remember {
@@ -1309,10 +1310,12 @@ private fun OverallSummaryCard(
         label = "spin"
     )
     val animScore by animateFloatAsState(
-        targetValue = if (!isScanning) score.toFloat() else (completedCount * 33f),
-        animationSpec = tween(420),
+        targetValue = if (!isScanning) score.toFloat() else 0f,
+        animationSpec = tween(650),
         label = "overallScore"
     )
+    val stageShort = listOf("PKGS", "UIDS", "PROPS", "SMAPS", "SYSCALL", "TEE")
+        .getOrElse(deepProgress.stageIndex) { "SCAN" }
     val animDeepFrac by animateFloatAsState(
         targetValue = deepProgress.fraction.coerceIn(0.02f, 1f),
         animationSpec = tween(260),
@@ -1417,14 +1420,15 @@ private fun OverallSummaryCard(
                         )
                     } else if (isDeepScanning) {
                         Text(
-                            text = "${(animDeepFrac * 100f).toInt()}%",
+                            text = stageShort,
                             color = colors.text,
-                            fontSize = 24.sp,
+                            fontSize = 18.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                         Text(
-                            text = "FULL SCAN",
+                            text = "STAGE ${(deepProgress.stageIndex + 1).coerceIn(1, 6)}/6",
                             color = colors.seed,
                             fontSize = 8.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1447,7 +1451,7 @@ private fun OverallSummaryCard(
                         )
                     } else {
                         Text(
-                            text = "$score",
+                            text = "${animScore.roundToInt()}",
                             color = colors.text,
                             fontSize = 34.sp,
                             fontFamily = FontFamily.Monospace,
@@ -1693,7 +1697,7 @@ private fun CategoryCard(
             }
         }
 
-        AnimatedVisibility(visible = expanded && result != null) {
+        if (expanded && result != null) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 result?.items?.forEach { item ->
                     var itemOpen by remember(item) { mutableStateOf(item.status == CheckStatus.ERROR || item.status == CheckStatus.WARN) }
