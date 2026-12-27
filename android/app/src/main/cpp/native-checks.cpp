@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <link.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -196,7 +197,8 @@ std::vector<std::string> check_libc_prologues() {
     const char* syms[] = {
         "access", "faccessat", "faccessat2", "fstatat", "stat", "statx",
         "open", "openat", "readlinkat", "dlopen", "android_dlopen_ext",
-        "uname", "getpid", "prctl", "__system_property_get"
+        "uname", "getpid", "prctl", "ptrace", "mmap", "mprotect",
+        "__system_property_get", "__system_property_read_callback"
     };
     for (const char* name : syms) {
         void* addr = dlsym(RTLD_DEFAULT, name);
@@ -837,5 +839,246 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
         << "\nbuild_tags=" << get_prop("ro.build.tags")
         << "\ndebuggable=" << get_prop("ro.debuggable")
         << "\nsecure=" << get_prop("ro.secure");
-    return env->NewStringUTF(out.str().c_str());
+    return env->NewStringUTF(trim(out.str()).c_str());
+}
+
+namespace {
+struct PropScanCtx {
+    int total = 0;
+    std::vector<std::string> svc_hits;
+    std::vector<std::string> mod_hits;
+    std::vector<std::string> rom_hits;
+    std::vector<std::string> debug_hits;
+};
+
+void prop_scan_cb(void* cookie, const char* name, const char* value, uint32_t) {
+    auto* ctx = reinterpret_cast<PropScanCtx*>(cookie);
+    if (!ctx || !name) return;
+    ctx->total++;
+    std::string k = to_lower(name);
+    std::string v = value ? to_lower(value) : "";
+
+    const char* svc_toks[] = {
+        "magisk", "kernelsu", "ksud", "apatch", "zygisk", "shamiko",
+        "trickystore", "tricky_store", "susfs", "lsposed", "lspd",
+        "vector", "alwaysstrong", "playintegrityfix", "frida", "finasu", "uksu", "yukisu", "kazesu"
+    };
+    if (k.rfind("init.svc.", 0) == 0 || k.rfind("init.svc_debug_pid.", 0) == 0) {
+        for (const char* t : svc_toks) {
+            if (k.find(t) != std::string::npos) {
+                push_unique(ctx->svc_hits, std::string(name) + "=" + (value ? value : ""));
+                break;
+            }
+        }
+    }
+    const char* mod_prefixes[] = {
+        "persist.sys.pihooks", "persist.sys.pixelprops", "persist.sys.ih8sn",
+        "persist.sys.tricky", "persist.sys.susfs", "persist.sys.zygisk",
+        "ro.boot.magisk", "ro.magisk", "ro.ksu", "ro.apatch", "ro.zygisk", "ro.shamiko"
+    };
+    for (const char* p : mod_prefixes) {
+        if (k.rfind(p, 0) == 0 && !v.empty() && v != "0" && v != "false") {
+            push_unique(ctx->mod_hits, std::string(name) + "=" + (value ? value : ""));
+            break;
+        }
+    }
+    const char* rom_prefixes[] = {
+        "ro.lineage.", "ro.crdroid.", "ro.evolution.", "ro.pixelos.", "ro.derpfest.",
+        "ro.rising.", "ro.aospa.", "ro.axion.", "ro.zeroone.", "ro.modversion",
+        "ro.cherish.", "ro.matrixx.", "ro.omni.", "ro.paranoid."
+    };
+    for (const char* rp : rom_prefixes) {
+        if (k.rfind(rp, 0) == 0 && !v.empty()) {
+            push_unique(ctx->rom_hits, std::string(name) + "=" + (value ? value : ""));
+            break;
+        }
+    }
+    if ((k == "service.adb.root" && v == "1") ||
+        (k == "ro.debuggable" && v == "1") ||
+        (k == "ro.secure" && v == "0")) {
+        push_unique(ctx->debug_hits, std::string(name) + "=" + (value ? value : ""));
+    }
+}
+
+struct PhdrScanCtx {
+    int total = 0;
+    std::vector<std::string> hits;
+};
+
+int phdr_scan_cb(struct dl_phdr_info* info, size_t, void* data) {
+    auto* ctx = reinterpret_cast<PhdrScanCtx*>(data);
+    if (!ctx || !info) return 0;
+    ctx->total++;
+    const char* raw_name = info->dlpi_name;
+    if (!raw_name || raw_name[0] == '\0') return 0;
+    std::string low = to_lower(raw_name);
+    const char* bad[] = {
+        "/data/adb", "/data/local/tmp", "(deleted)", "zygisk", "magisk",
+        "kernelsu", "susfs", "shamiko", "trickystore", "tricky_store",
+        "alwaysstrong", "playintegrityfix", "frida", "lsplant", "lsposed",
+        "dobby", "vector", "finasu", "uksu", "yukisu", "kazesu", "rezygisk", "brezygisk"
+    };
+    for (const char* b : bad) {
+        if (low.find(b) != std::string::npos) {
+            push_unique(ctx->hits, std::string(b) + ":" + std::string(raw_name).substr(0, 64));
+            break;
+        }
+    }
+    if (low.find("memfd:") != std::string::npos && low.find("jit") == std::string::npos) {
+        push_unique(ctx->hits, "memfd:" + std::string(raw_name).substr(0, 48));
+    }
+    return 0;
+}
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arundharamods_detector_checks_NativeBridge_probeFullSystemProps(JNIEnv* env, jobject) {
+    PropScanCtx ctx;
+    __system_property_foreach([](const prop_info* pi, void* cookie) {
+        __system_property_read_callback(pi, prop_scan_cb, cookie);
+    }, &ctx);
+    auto join_vec = [](const std::vector<std::string>& v, size_t limit = 8) {
+        std::ostringstream s;
+        size_t n = std::min(v.size(), limit);
+        for (size_t i = 0; i < n; ++i) {
+            if (i > 0) s << " | ";
+            s << v[i];
+        }
+        return s.str();
+    };
+    std::ostringstream out;
+    out << "total_props=" << ctx.total
+        << "\nsvc_hits=" << join_vec(ctx.svc_hits)
+        << "\nmod_hits=" << join_vec(ctx.mod_hits)
+        << "\nrom_hits=" << join_vec(ctx.rom_hits)
+        << "\ndebug_hits=" << join_vec(ctx.debug_hits);
+    return env->NewStringUTF(trim(out.str()).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arundharamods_detector_checks_NativeBridge_probeDeepRuntimeAndLibs(JNIEnv* env, jobject) {
+    // 1. Full ALL-library /proc/self/smaps executable Private_Dirty audit
+    std::string smaps = read_file_raw("/proc/self/smaps", 6 * 1024 * 1024);
+    int libs_scanned = 0;
+    int dirty_exec_kb = 0;
+    std::vector<std::string> dirty_libs;
+    if (!smaps.empty()) {
+        std::istringstream iss(smaps);
+        std::string line;
+        bool in_sys_exec = false;
+        std::string cur_name;
+        while (std::getline(iss, line)) {
+            if (line.find('-') != std::string::npos &&
+                (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos ||
+                 line.find(" r--p ") != std::string::npos || line.find(" rw-p ") != std::string::npos)) {
+                in_sys_exec = false;
+                if ((line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos) &&
+                    line.find(".so") != std::string::npos) {
+                    bool is_sys_lib = (line.find("/system/") != std::string::npos) ||
+                                      (line.find("/system_ext/") != std::string::npos) ||
+                                      (line.find("/vendor/") != std::string::npos) ||
+                                      (line.find("/product/") != std::string::npos) ||
+                                      (line.find("/apex/") != std::string::npos);
+                    if (is_sys_lib) {
+                        in_sys_exec = true;
+                        libs_scanned++;
+                        size_t slash = line.rfind('/');
+                        cur_name = (slash != std::string::npos) ? line.substr(slash + 1) : line;
+                    }
+                }
+            } else if (in_sys_exec && line.rfind("Private_Dirty:", 0) == 0) {
+                std::istringstream ps(line.substr(14));
+                int kb = 0;
+                if (ps >> kb && kb > 0) {
+                    dirty_exec_kb += kb;
+                    if (dirty_libs.size() < 8) {
+                        push_unique(dirty_libs, cur_name + ":" + std::to_string(kb) + "kB");
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. dl_iterate_phdr cross-check across all loaded shared objects
+    PhdrScanCtx pctx;
+    dl_iterate_phdr(phdr_scan_cb, &pctx);
+
+    // 3. Expanded 12 x 200 interleaved syscall timing bursts (faccessat + newfstatat)
+    auto bench_fac = [](const char* path, int n) -> int64_t {
+        int64_t t = now_ns();
+        for (int i = 0; i < n; ++i) (void)raw_faccessat_ret(path, F_OK);
+        return (now_ns() - t) / n;
+    };
+    auto bench_stat = [](const char* path, int n) -> int64_t {
+        int64_t t = now_ns();
+        for (int i = 0; i < n; ++i) (void)raw_newfstatat_ret(path);
+        return (now_ns() - t) / n;
+    };
+    std::vector<int64_t> adb_f, sys_f, none_f, adb_s, sys_s;
+    adb_f.reserve(12); sys_f.reserve(12); none_f.reserve(12); adb_s.reserve(12); sys_s.reserve(12);
+    for (int b = 0; b < 12; ++b) {
+        adb_f.push_back(bench_fac("/data/adb", 200));
+        sys_f.push_back(bench_fac("/data/system", 200));
+        none_f.push_back(bench_fac("/data/zz_arundhara_none_91", 200));
+        adb_s.push_back(bench_stat("/data/adb", 200));
+        sys_s.push_back(bench_stat("/data/system", 200));
+    }
+    auto med = [](std::vector<int64_t>& v) -> int64_t {
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    };
+    int64_t med_adb_f = med(adb_f);
+    int64_t med_sys_f = med(sys_f);
+    int64_t med_none_f = med(none_f);
+    int64_t med_adb_s = med(adb_s);
+    int64_t med_sys_s = med(sys_s);
+
+    // 4. Expanded 30-path direct root/module/hider sweep
+    const char* deep_paths[] = {
+        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/system/sbin/su",
+        "/debug_ramdisk/su", "/su/bin/su", "/system/addon.d",
+        "/data/adb/magisk", "/data/adb/magisk.db", "/data/adb/ksu", "/data/adb/ksud",
+        "/data/adb/ap", "/data/adb/apd", "/data/adb/modules", "/data/adb/modules_update",
+        "/data/adb/susfs4ksu", "/data/adb/brene", "/data/adb/omk", "/data/adb/rezygisk",
+        "/data/adb/zygisksu", "/data/adb/shamiko", "/data/adb/tricky_store",
+        "/data/adb/lspd", "/data/adb/service.d", "/data/adb/post-fs-data.d",
+        "/data/local/tmp/frida-server", "/data/local/tmp/re.frida.server",
+        "/dev/.magisk.unblock", "/sbin/.magisk", "/cache/magisk.log"
+    };
+    int path_hits = 0;
+    std::vector<std::string> hit_paths;
+    for (const char* dp : deep_paths) {
+        long rf = raw_faccessat_ret(dp, F_OK);
+        long rs = raw_newfstatat_ret(dp);
+        long rf2 = raw_faccessat2_ret(dp, F_OK, AT_SYMLINK_NOFOLLOW);
+        long rx = raw_statx_ret(dp);
+        if (rf == 0 || rs == 0 || (rf2 != -ENOSYS && rf2 != -EPERM && rf2 == 0) || (rx != -ENOSYS && rx != -EPERM && rx == 0)) {
+            path_hits++;
+            if (hit_paths.size() < 6) push_unique(hit_paths, dp);
+        }
+    }
+
+    auto join_v = [](const std::vector<std::string>& v) {
+        std::ostringstream s;
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i > 0) s << ",";
+            s << v[i];
+        }
+        return s.str();
+    };
+    std::ostringstream out;
+    out << "libs_scanned=" << libs_scanned
+        << "\ndirty_exec_kb=" << dirty_exec_kb
+        << "\ndirty_libs=" << join_v(dirty_libs)
+        << "\nphdr_total=" << pctx.total
+        << "\nphdr_hits=" << join_v(pctx.hits)
+        << "\ndeep_paths_checked=" << (sizeof(deep_paths) / sizeof(deep_paths[0]))
+        << "\ndeep_path_hits=" << path_hits
+        << "\ndeep_hit_paths=" << join_v(hit_paths)
+        << "\ndeep_adb_f_ns=" << med_adb_f
+        << "\ndeep_sys_f_ns=" << med_sys_f
+        << "\ndeep_none_f_ns=" << med_none_f
+        << "\ndeep_adb_s_ns=" << med_adb_s
+        << "\ndeep_sys_s_ns=" << med_sys_s;
+    return env->NewStringUTF(trim(out.str()).c_str());
 }
