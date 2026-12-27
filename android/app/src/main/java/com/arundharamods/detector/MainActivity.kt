@@ -95,6 +95,7 @@ import androidx.core.view.WindowCompat
 import com.arundharamods.detector.checks.BearMood
 import com.arundharamods.detector.checks.CheckItem
 import com.arundharamods.detector.checks.CheckStatus
+import com.arundharamods.detector.checks.DeepScanProgress
 import com.arundharamods.detector.checks.DesignStyle
 import com.arundharamods.detector.checks.DownloadState
 import com.arundharamods.detector.checks.LogStore
@@ -113,6 +114,7 @@ import com.arundharamods.detector.ui.DeviceSpecCard
 import com.arundharamods.detector.ui.DiagnosticLogsCard
 import com.arundharamods.detector.ui.GlassAmbientBackdrop
 import com.arundharamods.detector.ui.PhiTokens
+import com.arundharamods.detector.ui.ScanIntroOverlay
 import com.arundharamods.detector.ui.WelcomeIntroOverlay
 import com.arundharamods.detector.ui.appCardSurface
 import com.arundharamods.detector.ui.rememberAppColors
@@ -185,6 +187,8 @@ fun ArundharaModsApp() {
     var showSettings by remember { mutableStateOf(false) }
     var showIntro by remember { mutableStateOf(true) }
     var introPlayId by remember { mutableIntStateOf(0) }
+    var showScanIntro by remember { mutableStateOf(false) }
+    var scanIntroPlayId by remember { mutableIntStateOf(0) }
     var outroProgress by remember { mutableFloatStateOf(0f) }
     val wasStopped = remember { BooleanArray(1) }
     val suppressResumeIntro = remember { BooleanArray(1) }
@@ -353,13 +357,26 @@ fun ArundharaModsApp() {
     val results = remember { mutableStateMapOf<Int, PhaseResult>() }
     val expandedCats = remember { mutableStateMapOf(1 to false, 2 to false, 3 to false) }
     var isScanningAll by remember { mutableStateOf(false) }
+    var isDeepScanning by remember { mutableStateOf(false) }
+    var deepProgress by remember { mutableStateOf(DeepScanProgress()) }
+    var lastDeepSummary by remember { mutableStateOf<String?>(null) }
     var activeScanLabel by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Easy, 2 = Moderate, 3 = Advanced
     var customPhoto by remember { mutableStateOf<Bitmap?>(null) }
 
-    fun runAllChecks() {
+    fun runAllChecks(deep: Boolean = true, playScanIntro: Boolean = true) {
         if (isScanningAll) return
+        if (deep && playScanIntro && !showIntro) {
+            scanIntroPlayId++
+            showScanIntro = true
+        }
         isScanningAll = true
+        isDeepScanning = deep
+        if (deep) {
+            deepProgress = DeepScanProgress(0.02f, 0, "Stage 1/6 · Full Package Audit", "Preparing full device scan…")
+            lastDeepSummary = null
+        }
+        val tScanStart = android.os.SystemClock.elapsedRealtime()
         results.clear()
         states[1] = PhaseState.IDLE
         states[2] = PhaseState.IDLE
@@ -368,51 +385,63 @@ fun ArundharaModsApp() {
         expandedCats[2] = false
         expandedCats[3] = false
 
+        val reportProgress: (DeepScanProgress) -> Unit = { p ->
+            scope.launch(Dispatchers.Main.immediate) {
+                deepProgress = p
+            }
+        }
+
         scope.launch {
             // Tier 1: EASY
-            activeScanLabel = "Easy · Apps & HMA-OSS"
+            activeScanLabel = if (deep) "Deep Easy · Pkgs, Libs & 10k UIDs" else "Easy · Apps & HMA-OSS"
             states[1] = PhaseState.SCANNING
             val r1 = withContext(Dispatchers.IO) {
-                delay(180)
-                Phase1Checker.run(context)
+                if (!deep) delay(180)
+                Phase1Checker.run(context, deep = deep, onProgress = if (deep) reportProgress else null)
             }
             results[1] = r1
             states[1] = PhaseState.DONE
-            if (!r1.clean) expandedCats[1] = true
+            if (!r1.clean || deep) expandedCats[1] = true
 
             // Tier 2: MODERATE
-            activeScanLabel = "Moderate · Kernel & Runtime"
+            activeScanLabel = if (deep) "Deep Moderate · Props, smaps & 12×200" else "Moderate · Kernel & Runtime"
             states[2] = PhaseState.SCANNING
             val r2 = withContext(Dispatchers.IO) {
-                delay(180)
-                Phase2Checker.run(context)
+                if (!deep) delay(180)
+                Phase2Checker.run(context, deep = deep, onProgress = if (deep) reportProgress else null)
             }
             results[2] = r2
             states[2] = PhaseState.DONE
-            if (!r2.clean) expandedCats[2] = true
+            if (!r2.clean || deep) expandedCats[2] = true
 
             // Tier 3: ADVANCED
-            activeScanLabel = "Advanced · KeyStore & CRL"
+            activeScanLabel = if (deep) "Deep Advanced · 3× EC, RSA & StrongBox" else "Advanced · KeyStore & CRL"
             states[3] = PhaseState.SCANNING
             val r3 = withContext(Dispatchers.IO) {
-                delay(180)
-                Phase3Attestation.run(context, serverUrl)
+                if (!deep) delay(180)
+                Phase3Attestation.run(context, serverUrl, deep = deep, onProgress = if (deep) reportProgress else null)
             }
             results[3] = r3
             states[3] = PhaseState.DONE
-            if (!r3.clean) expandedCats[3] = true
+            if (!r3.clean || deep) expandedCats[3] = true
 
-            // If all clean, expand Easy slightly or leave compact clean summary
-            if (r1.clean && r2.clean && r3.clean) {
+            if (r1.clean && r2.clean && r3.clean && !deep) {
                 expandedCats[1] = true
             }
 
+            if (deep) {
+                val secs = (android.os.SystemClock.elapsedRealtime() - tScanStart) / 1000.0
+                lastDeepSummary = "Full deep scan completed in ${"%.1f".format(secs)}s"
+                deepProgress = DeepScanProgress(1f, 6, "Complete", lastDeepSummary.orEmpty())
+            }
+
             isScanningAll = false
+            isDeepScanning = false
             activeScanLabel = ""
 
             val snapshot = results.toMap()
             withContext(Dispatchers.IO) {
-                LogStore.recordScan(context, 3, snapshot)
+                LogStore.recordScan(context, if (deep) 4 else 3, snapshot)
             }
             refreshLogs()
             if (autoUploadLogs && logServerUrl.isNotBlank()) {
@@ -423,7 +452,6 @@ fun ArundharaModsApp() {
 
     LaunchedEffect(Unit) {
         checkUpdates(showDialogOnAvailable = true)
-        runAllChecks()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -442,7 +470,6 @@ fun ArundharaModsApp() {
                             outroProgress = 0f
                             introPlayId++
                             showIntro = true
-                            runAllChecks()
                         }
                     }
                 }
@@ -488,7 +515,8 @@ fun ArundharaModsApp() {
     val anyError = completedList.any { r -> r.items.any { it.status == CheckStatus.ERROR } }
     val allClean = allDone && completedList.all { it.clean } && !anyError
     val mood = when {
-        isScanningAll || completedList.isEmpty() -> BearMood.SCAN
+        isScanningAll -> BearMood.SCAN
+        completedList.isEmpty() -> BearMood.IDLE
         allClean -> BearMood.OK
         anyError || overallScore < 55 -> BearMood.ERR
         else -> BearMood.WARN
@@ -583,13 +611,17 @@ fun ArundharaModsApp() {
                 val summaryBlock: @Composable () -> Unit = {
                     OverallSummaryCard(
                         score = overallScore,
-                        isScanning = isScanningAll || completedList.isEmpty(),
+                        isScanning = isScanningAll,
+                        isIdle = completedList.isEmpty() && !isScanningAll,
+                        isDeepScanning = isDeepScanning,
+                        deepProgress = deepProgress,
+                        lastDeepSummary = lastDeepSummary,
                         activeScanLabel = activeScanLabel,
                         completedCount = completedList.size,
                         mood = mood,
                         showMascot = showMascot,
                         colors = colors,
-                        onRescan = { runAllChecks() }
+                        onRescan = { runAllChecks(deep = true) }
                     )
                 }
 
@@ -1211,12 +1243,21 @@ fun ArundharaModsApp() {
                 colors = colors,
                 scanFinishedClean = allDone && allClean,
                 scanFinishedFlagged = allDone && !allClean,
+                scanPending = completedList.isEmpty() && !isScanningAll,
                 onOutroProgress = { outroProgress = it },
                 onFinished = {
                     outroProgress = 1f
                     showIntro = false
                 },
                 replayKey = introPlayId
+            )
+        }
+
+        if (showScanIntro && !showIntro) {
+            ScanIntroOverlay(
+                colors = colors,
+                onFinished = { showScanIntro = false },
+                replayKey = scanIntroPlayId
             )
         }
     }
@@ -1226,6 +1267,10 @@ fun ArundharaModsApp() {
 private fun OverallSummaryCard(
     score: Int,
     isScanning: Boolean,
+    isIdle: Boolean,
+    isDeepScanning: Boolean,
+    deepProgress: DeepScanProgress,
+    lastDeepSummary: String?,
     activeScanLabel: String,
     completedCount: Int,
     mood: BearMood,
@@ -1252,18 +1297,30 @@ private fun OverallSummaryCard(
         animationSpec = tween(420),
         label = "overallScore"
     )
+    val animDeepFrac by animateFloatAsState(
+        targetValue = deepProgress.fraction.coerceIn(0.02f, 1f),
+        animationSpec = tween(260),
+        label = "deepFrac"
+    )
 
     val title = when {
-        isScanning -> "Scanning automatically…"
+        isDeepScanning -> deepProgress.stageLabel.ifBlank { "Running Full Device Scan…" }
+        isScanning -> "Scanning this device…"
+        isIdle -> "Ready to test this device"
         mood == BearMood.OK -> "Environment looks clean"
         mood == BearMood.WARN -> "Review recommended"
         else -> "Modifications detected"
     }
     val sub = when {
+        isDeepScanning -> deepProgress.detail.ifBlank { "Inspecting packages, UIDs, props, libs & TEE…" }
         isScanning -> if (activeScanLabel.isNotBlank()) "Running $activeScanLabel ($completedCount/3 complete)" else "Starting Easy → Moderate → Advanced checks"
-        mood == BearMood.OK -> "All 3 difficulty tiers (Easy, Moderate, Advanced) passed cleanly."
-        mood == BearMood.WARN -> "Warnings detected across difficulty tiers — expand flagged groups below."
-        else -> "One or more root, hook, mount, or attestation anomalies were detected."
+        isIdle -> "Tap “Run the Test” to start the full 6-stage deep scan: packages, UIDs, properties, libraries, syscalls & TEE attestation."
+        mood == BearMood.OK -> lastDeepSummary?.let { "$it · All 3 tiers passed cleanly." }
+            ?: "All 3 difficulty tiers (Easy, Moderate, Advanced) passed cleanly."
+        mood == BearMood.WARN -> lastDeepSummary?.let { "$it · Expand flagged groups below." }
+            ?: "Warnings detected across difficulty tiers — expand flagged groups below."
+        else -> lastDeepSummary?.let { "$it · Anomalies detected below." }
+            ?: "One or more root, hook, mount, or attestation anomalies were detected."
     }
 
     val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
@@ -1294,7 +1351,17 @@ private fun OverallSummaryCard(
                         size = arcSize,
                         style = Stroke(width = strokeW, cap = StrokeCap.Round)
                     )
-                    if (isScanning) {
+                    if (isDeepScanning) {
+                        drawArc(
+                            color = colors.seed,
+                            startAngle = -90f,
+                            sweepAngle = animDeepFrac * 360f,
+                            useCenter = false,
+                            topLeft = Offset(pad, pad),
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        )
+                    } else if (isScanning) {
                         drawArc(
                             color = colors.seed,
                             startAngle = spinAngle - 90f,
@@ -1304,7 +1371,7 @@ private fun OverallSummaryCard(
                             size = arcSize,
                             style = Stroke(width = strokeW, cap = StrokeCap.Round)
                         )
-                    } else {
+                    } else if (!isIdle) {
                         drawArc(
                             color = accentCol,
                             startAngle = -90f,
@@ -1317,7 +1384,37 @@ private fun OverallSummaryCard(
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (isScanning) {
+                    if (isIdle) {
+                        Text(
+                            text = "—",
+                            color = colors.muted,
+                            fontSize = 30.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "READY",
+                            color = colors.seed,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp
+                        )
+                    } else if (isDeepScanning) {
+                        Text(
+                            text = "${(animDeepFrac * 100f).toInt()}%",
+                            color = colors.text,
+                            fontSize = 24.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "FULL SCAN",
+                            color = colors.seed,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.9.sp
+                        )
+                    } else if (isScanning) {
                         Text(
                             text = "$completedCount/3",
                             color = colors.text,
@@ -1363,6 +1460,55 @@ private fun OverallSummaryCard(
                 Text(sub, color = colors.muted, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 17.sp)
             }
 
+            if (isDeepScanning) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceSoft)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(animDeepFrac)
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.seed)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val stages = listOf("PKGS", "UIDS", "PROPS", "SMAPS", "SYSCALL", "TEE")
+                        stages.forEachIndexed { idx, label ->
+                            val stCol = when {
+                                idx < deepProgress.stageIndex -> colors.pass
+                                idx == deepProgress.stageIndex -> colors.seed
+                                else -> colors.muted.copy(alpha = 0.55f)
+                            }
+                            val prefix = when {
+                                idx < deepProgress.stageIndex -> "✓"
+                                idx == deepProgress.stageIndex -> "●"
+                                else -> "○"
+                            }
+                            Text(
+                                text = "$prefix $label",
+                                color = stCol,
+                                fontSize = 8.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
             if (!isScanning) {
                 Box(
                     modifier = Modifier
@@ -1374,7 +1520,7 @@ private fun OverallSummaryCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Re-scan All Checks",
+                        text = if (isIdle) "Run the Test" else "Run the Test Again",
                         color = onAccent(colors.seed),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
