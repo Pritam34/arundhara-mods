@@ -1,11 +1,13 @@
 package com.arundharamods.detector.checks
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -137,7 +139,7 @@ object Phase1Checker {
         } else emptySet()
         val knownVisiblePkgs = pkgs + pkgsUninst + staticLibs
 
-        // Cross-check LauncherApps & AppWidgetManager (catches HMA-OSS filtering PackageManager after cache warm-up!)
+        // Cross-check LauncherApps, AppWidgetManager, permissions, providers, receivers & https VIEW (catches HMA-OSS!)
         val launcherAppsPkgs: Set<String> = runCatching {
             val la = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
             la?.getActivityList(null, Process.myUserHandle())?.map { it.componentName.packageName }?.toSet().orEmpty()
@@ -145,18 +147,30 @@ object Phase1Checker {
         val widgetPkgs: Set<String> = runCatching {
             AppWidgetManager.getInstance(context).installedProviders?.map { it.provider.packageName }?.toSet().orEmpty()
         }.getOrDefault(emptySet())
-        val sideChannelLeaks = ((launcherAppsPkgs + widgetPkgs) - knownVisiblePkgs)
+        val internetPermPkgs: Set<String> = runCatching {
+            pm.getPackagesHoldingPermissions(arrayOf(Manifest.permission.INTERNET), 0).map { it.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val bootReceiverPkgs: Set<String> = runCatching {
+            pm.queryBroadcastReceivers(Intent(Intent.ACTION_BOOT_COMPLETED), 0).mapNotNull { it.activityInfo?.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val webViewPkgs: Set<String> = runCatching {
+            pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")), 0).mapNotNull { it.activityInfo?.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val providerPkgs: Set<String> = runCatching {
+            pm.queryContentProviders(null, Process.myUid(), 0).mapNotNull { it.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val sideChannelLeaks = ((launcherAppsPkgs + widgetPkgs + internetPermPkgs + bootReceiverPkgs + webViewPkgs + providerPkgs) - knownVisiblePkgs)
             .filterNot { it.startsWith("com.google.android.trichromelibrary") }
             .toSet()
 
         // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
-        // Covers UID 2000 (com.android.shell) plus user app range 10000..11200
+        // Covers UID 2000 (com.android.shell) plus user app range 10000..11500
         val uidLeaks = mutableSetOf<String>()
         val shellUidPkgs = runCatching { pm.getPackagesForUid(2000)?.toList().orEmpty() }.getOrDefault(emptyList())
         for (p in shellUidPkgs) {
             if (p.isNotBlank() && pkgs.size > 40 && !knownVisiblePkgs.contains(p)) uidLeaks.add(p)
         }
-        for (uid in 10000..11200) {
+        for (uid in 10000..11500) {
             val arr = runCatching { pm.getPackagesForUid(uid) }.getOrNull() ?: continue
             for (p in arr) {
                 if (p.isBlank() || knownVisiblePkgs.contains(p)) continue
@@ -167,8 +181,8 @@ object Phase1Checker {
         }
 
         // Core system package check: com.android.shell (UID 2000) is always visible on stock Android
-        // HMA-OSS presets/blacklists often hide it alongside root managers.
-        val shellHidden = pkgs.size > 40 && !pkgs.contains("com.android.shell")
+        val shellByInfo = runCatching { pm.getPackageInfo("com.android.shell", 0); true }.getOrDefault(false)
+        val shellHidden = pkgs.size > 40 && (!pkgs.contains("com.android.shell") || !shellByInfo)
 
         // Differential latency: baseline nonexistent package vs target root/hider package queries
         val baseNs = medianQueryNs(pm, "com.zzz.arundhara.nonexistent.x91")
@@ -207,7 +221,7 @@ object Phase1Checker {
                         "App-List & HMA Check",
                         CheckStatus.ERROR,
                         "HMA Leak",
-                        "LauncherApps/AppWidgetManager exposed ${sideChannelLeaks.size} package(s) hidden from PackageManager: $preview."
+                        "Cross-API queries (LauncherApps/Widgets/Permissions/Providers/Receivers) exposed ${sideChannelLeaks.size} package(s) hidden from PackageManager: $preview."
                     )
                 )
             }
