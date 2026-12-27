@@ -22,6 +22,26 @@
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#ifndef STATX_BASIC_STATS
+#define STATX_BASIC_STATS 0x07ffU
+#endif
+#ifndef __NR_faccessat2
+#if defined(__aarch64__)
+#define __NR_faccessat2 439
+#elif defined(__arm__)
+#define __NR_faccessat2 439
+#endif
+#endif
+#ifndef __NR_statx
+#if defined(__aarch64__)
+#define __NR_statx 291
+#elif defined(__arm__)
+#define __NR_statx 397
+#endif
+#endif
 
 namespace {
 
@@ -53,6 +73,34 @@ inline long raw_syscall4(long num, long a0, long a1, long a2, long a3) {
 
 inline long raw_faccessat_ret(const char* path, int mode) {
     return raw_syscall4(__NR_faccessat, AT_FDCWD, reinterpret_cast<long>(path), mode, 0);
+}
+
+inline long raw_faccessat2_ret(const char* path, int mode, int flags) {
+#ifdef __NR_faccessat2
+    return raw_syscall4(__NR_faccessat2, AT_FDCWD, reinterpret_cast<long>(path), mode, flags);
+#else
+    (void)path; (void)mode; (void)flags;
+    return -ENOSYS;
+#endif
+}
+
+inline long raw_statx_ret(const char* path) {
+#ifdef __NR_statx
+    alignas(8) unsigned char buf[256] = {0};
+    return raw_syscall6(__NR_statx, AT_FDCWD, reinterpret_cast<long>(path), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, reinterpret_cast<long>(buf), 0);
+#else
+    (void)path;
+    return -ENOSYS;
+#endif
+}
+
+inline long raw_uname_ret(struct utsname* u) {
+#ifdef __NR_uname
+    return raw_syscall4(__NR_uname, reinterpret_cast<long>(u), 0, 0, 0);
+#else
+    (void)u;
+    return -ENOSYS;
+#endif
 }
 
 inline long raw_newfstatat_ret(const char* path) {
@@ -125,10 +173,16 @@ std::string get_prop(const char* name) {
 }
 
 std::string trim(const std::string& s) {
-    size_t a = s.find_first_not_of(" \t\r\n");
+    // Strip embedded NUL bytes (e.g. /proc/self/attr/current) so NewStringUTF(c_str()) never truncates key=value output
+    std::string cleaned;
+    cleaned.reserve(s.size());
+    for (char c : s) {
+        if (c != '\0') cleaned.push_back(c);
+    }
+    size_t a = cleaned.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return "";
-    size_t b = s.find_last_not_of(" \t\r\n");
-    return s.substr(a, b - a + 1);
+    size_t b = cleaned.find_last_not_of(" \t\r\n");
+    return cleaned.substr(a, b - a + 1);
 }
 
 void push_unique(std::vector<std::string>& v, const std::string& s) {
@@ -139,21 +193,29 @@ void push_unique(std::vector<std::string>& v, const std::string& s) {
 std::vector<std::string> check_libc_prologues() {
     std::vector<std::string> hooked;
 #if defined(__aarch64__)
-    const char* syms[] = {"access", "faccessat", "openat", "stat", "__system_property_get"};
+    const char* syms[] = {
+        "access", "faccessat", "faccessat2", "fstatat", "stat", "statx",
+        "open", "openat", "readlinkat", "dlopen", "android_dlopen_ext",
+        "uname", "getpid", "prctl", "__system_property_get"
+    };
     for (const char* name : syms) {
         void* addr = dlsym(RTLD_DEFAULT, name);
         if (!addr) continue;
         const uint32_t* insns = reinterpret_cast<const uint32_t*>(addr);
         uint32_t i0 = insns[0];
         uint32_t i1 = insns[1];
+        uint32_t i2 = insns[2];
         // Unconditional immediate branch B (0x14xxxxxx..0x17xxxxxx) at function entry
         bool is_b = (i0 & 0xFC000000u) == 0x14000000u;
         // LDR x16/x17, #8 (0x58000050/51) followed by BR x16/x17 (0xD61F0200/0220)
         bool is_abs_br = ((i0 == 0x58000050u && i1 == 0xD61F0200u) ||
                           (i0 == 0x58000051u && i1 == 0xD61F0220u));
-        // BR x16/x17 directly or ADRP + ADD + BR stub on first two instructions
+        // BR x16/x17 directly or ADRP + ADD + BR stub on first three instructions
         bool is_direct_br = (i0 == 0xD61F0200u || i0 == 0xD61F0220u);
-        if (is_b || is_abs_br || is_direct_br) {
+        bool is_adrp_br = ((i0 & 0x9F000000u) == 0x90000000u) &&
+                          ((i1 & 0xFFC00000u) == 0x91000000u) &&
+                          (i2 == 0xD61F0200u || i2 == 0xD61F0220u);
+        if (is_b || is_abs_br || is_direct_br || is_adrp_br) {
             hooked.emplace_back(name);
         }
     }
@@ -167,17 +229,21 @@ std::string scan_maps_raw() {
     std::istringstream iss(maps);
     std::string line;
     int rwx_anon = 0;
+    int anon_rx = 0;
+    int deleted_so_exec = 0;
     int memfd_exec = 0;
     std::vector<std::string> hits;
     const char* bad_tokens[] = {
-        "zygisk", "rezygisk", "brezygisk", "csoloader", "riru",
+        "zygisk", "zygisknext", "zygisk_next", "zygisksu", "rezygisk", "brezygisk", "csoloader", "riru",
         "lsposed", "edxp", "xposed", "lsplant", "jingmatrix", "zygisk_vector",
         "magisk", "frida", "linjector", "gadget", "substrate",
         "dobby", "shadowhook", "bytehook", "yahfa",
         "finasu", "uksu", "yukisu", "yukizygisk", "nyazygisk", "kazesu",
         "originsu", "resukisu", "bakasu", "sukisu", "wildksu", "folkpatch",
         "folkzygisk", "me.yuki.aster", "brene", "susdock", "susfs",
-        "oh_my_keymint", "ohmykeymint", "trickystore", "hma_oss"
+        "oh_my_keymint", "ohmykeymint", "trickystore", "tricky_store",
+        "alwaysstrong", "always_strong", "playintegrityfix", "shamiko",
+        "nohello", "treatwheel", "hma_oss"
     };
 
     while (std::getline(iss, line)) {
@@ -191,8 +257,20 @@ std::string scan_maps_raw() {
                 rwx_anon++;
             }
         }
+        if (is_exec && low.find(".so (deleted)") != std::string::npos) {
+            deleted_so_exec++;
+        }
         if (is_exec && low.find("memfd:") != std::string::npos && low.find("jit") == std::string::npos) {
             memfd_exec++;
+        } else if (is_exec && line.find(" r-xp ") != std::string::npos) {
+            // Count unnamed anonymous executable mappings (potential unmapped/hidden loader trampoline)
+            bool has_known_backing = (line.find('/') != std::string::npos) ||
+                                     (low.find("[vdso]") != std::string::npos) ||
+                                     (low.find("[vsyscall]") != std::string::npos) ||
+                                     (low.find("[vectors]") != std::string::npos) ||
+                                     (low.find("[anon:dalvik") != std::string::npos) ||
+                                     (low.find("jit") != std::string::npos);
+            if (!has_known_backing) anon_rx++;
         }
         for (const char* tok : bad_tokens) {
             if (low.find(tok) != std::string::npos) {
@@ -202,7 +280,11 @@ std::string scan_maps_raw() {
     }
 
     std::ostringstream res;
-    res << "rwx_anon=" << rwx_anon << ";memfd_exec=" << memfd_exec << ";hits=";
+    res << "rwx_anon=" << rwx_anon
+        << ";anon_rx=" << anon_rx
+        << ";deleted_so=" << deleted_so_exec
+        << ";memfd_exec=" << memfd_exec
+        << ";hits=";
     for (size_t i = 0; i < hits.size(); ++i) {
         if (i > 0) res << ",";
         res << hits[i];
@@ -230,9 +312,10 @@ std::string scan_mounts_raw() {
     const char* bad_tokens[] = {
         "magisk", "kernelsu", "uksu", "yukisu", "kazesu", "originsu",
         "resukisu", "bakasu", "sukisu", "wildksu", "finasu", "folkpatch",
-        "ksu", "apatch", "susfs", "brene", "susdock", "zygisk", "rezygisk",
-        "brezygisk", "yukizygisk", "nyazygisk", "folkzygisk",
-        "worker", "debug_ramdisk", "shamiko", "modules", "oh_my_keymint", "trickystore"
+        "ksu", "apatch", "susfs", "brene", "susdock", "zygisk", "zygisknext",
+        "zygisksu", "rezygisk", "brezygisk", "yukizygisk", "nyazygisk", "folkzygisk",
+        "worker", "debug_ramdisk", "shamiko", "nohello", "treatwheel", "modules",
+        "oh_my_keymint", "trickystore", "tricky_store", "alwaysstrong", "playintegrityfix"
     };
     const char* sys_paths[] = {" /system ", " /vendor ", " /product ", " /system_ext ", " /apex/"};
 
@@ -340,6 +423,8 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
         "/data/adb/brene",
         "/data/adb/omk",
         "/data/adb/rezygisk",
+        "/data/adb/zygisksu",
+        "/data/adb/shamiko",
         "/data/adb/tricky_store",
         "/system/addon.d"
     };
@@ -409,7 +494,11 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
     auto norm_err_top = [](long ret) -> int { return ret >= 0 ? 0 : static_cast<int>(-ret); };
     char rlbuf[16];
     int adb_fac = norm_err_top(raw_faccessat_ret("/data/adb", F_OK));
+    long adb_fac2_r = raw_faccessat2_ret("/data/adb", F_OK, AT_SYMLINK_NOFOLLOW);
+    int adb_fac2 = (adb_fac2_r == -ENOSYS || adb_fac2_r == -EPERM) ? -1 : norm_err_top(adb_fac2_r);
     int adb_stat = norm_err_top(raw_newfstatat_ret("/data/adb"));
+    long adb_statx_r = raw_statx_ret("/data/adb");
+    int adb_statx = (adb_statx_r == -ENOSYS || adb_statx_r == -EPERM) ? -1 : norm_err_top(adb_statx_r);
     long adb_ofd = raw_openat_ret("/data/adb", O_PATH | O_CLOEXEC);
     if (adb_ofd >= 0) raw_close(static_cast<int>(adb_ofd));
     int adb_open = norm_err_top(adb_ofd);
@@ -420,12 +509,15 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
     int none_fac = norm_err_top(raw_faccessat_ret("/data/zz_arundhara_none_91", F_OK));
     int none_stat = norm_err_top(raw_newfstatat_ret("/data/zz_arundhara_none_91"));
 
-    // Only flag sus_path fake ENOENT when /data IS traversable (/data/system=EACCES, missing=ENOENT)
-    // yet /data/adb pretends not to exist (ENOENT) OR readlinkat/openat disagrees!
+    // Flag sus_path fake ENOENT OR newer syscall (faccessat2/statx) disagreement vs faccessat
     bool adb_hidden_enoent = (sys_fac == EACCES && none_fac == ENOENT && adb_fac == ENOENT) ||
-                             (sys_stat == EACCES && none_stat == ENOENT && adb_stat == ENOENT);
+                             (sys_stat == EACCES && none_stat == ENOENT && adb_stat == ENOENT) ||
+                             (sys_fac == EACCES && none_fac == ENOENT && adb_fac2 == ENOENT) ||
+                             (sys_stat == EACCES && none_stat == ENOENT && adb_statx == ENOENT);
     bool adb_rl_diff = (adb_rl == EACCES && adb_fac == ENOENT) || (adb_rl == ENOENT && adb_fac == EACCES);
-    bool sus_path_hit = adb_hidden_enoent || adb_rl_diff;
+    bool adb_ext_diff = (adb_fac2 >= 0 && ((adb_fac2 == ENOENT) != (adb_fac == ENOENT))) ||
+                        (adb_statx >= 0 && ((adb_statx == ENOENT) != (adb_stat == ENOENT)));
+    bool sus_path_hit = adb_hidden_enoent || adb_rl_diff || adb_ext_diff;
 
     // Multi-burst interleaved median syscall timing differential (detects kernel sus_path / tracepoint overhead)
     auto bench_burst = [](const char* path, int n) -> int64_t {
@@ -465,6 +557,7 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
         << "\nlibc_hooks=" << hs.str()
         << "\nsus_path_hit=" << (sus_path_hit ? "1" : "0")
         << "\nadb_errno=" << adb_fac << "/" << adb_stat << "/" << adb_open << "/" << adb_rl
+        << "\nadb_ext=" << adb_fac2 << "/" << adb_statx
         << "\nsys_errno=" << sys_fac << "/" << sys_stat
         << "\nnone_errno=" << none_fac << "/" << none_stat
         << "\nadb_ns=" << adb_ns
@@ -498,7 +591,11 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
             if (line.find('-') != std::string::npos && (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos || line.find(" r--p ") != std::string::npos)) {
                 in_target_exec = false;
                 if (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos) {
-                    const char* targets[] = {"/libc.so", "/libbinder.so", "/libandroid_runtime.so", "/libkeystore2", "/liblog.so"};
+                    const char* targets[] = {
+                        "/libc.so", "/libbinder.so", "/libandroid_runtime.so", "/libkeystore2", "/liblog.so",
+                        "/libart.so", "/linker64", "/libnativehelper.so", "/libdl.so",
+                        "/app_process64", "/libutils.so", "/libui.so", "/libgui.so"
+                    };
                     for (const char* t : targets) {
                         if (line.find(t) != std::string::npos) {
                             in_target_exec = true;
@@ -524,7 +621,8 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
     if (tdir) {
         const char* ttoks[] = {
             "gum-js-loop", "gmain", "pool-frida", "frida", "linjector",
-            "lspd", "zygisk", "rezygisk", "brezygisk", "magisk", "vector", "keymint_spoof"
+            "lspd", "zygisk", "zygisknext", "rezygisk", "brezygisk", "magisk", "vector",
+            "shamiko", "tricky", "alwaysstrong", "keymint_spoof"
         };
         struct dirent* ent;
         while ((ent = readdir(tdir)) != nullptr) {
@@ -557,15 +655,47 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
         }
     }
 
-    std::ostringstream dl, bt;
+    // 4. Scan /proc/self/fd symlinks for leaked root/Zygisk/SuSFS/memfd descriptors
+    std::vector<std::string> fd_leaks;
+    DIR* fdir = opendir("/proc/self/fd");
+    if (fdir) {
+        const char* fd_bad[] = {
+            "/data/adb", "zygisk", "magisk", "kernelsu", "susfs", "shamiko",
+            "tricky_store", "trickystore", "alwaysstrong", "playintegrityfix", "hma_oss",
+            "lsposed", "rezygisk", "brezygisk"
+        };
+        struct dirent* fent;
+        char target[512];
+        while ((fent = readdir(fdir)) != nullptr) {
+            if (fent->d_name[0] == '.') continue;
+            std::string fpath = std::string("/proc/self/fd/") + fent->d_name;
+            long n = raw_readlinkat_ret(fpath.c_str(), target, sizeof(target) - 1);
+            if (n <= 0) continue;
+            target[n] = '\0';
+            std::string low = to_lower(std::string(target, static_cast<size_t>(n)));
+            for (const char* fb : fd_bad) {
+                if (low.find(fb) != std::string::npos) {
+                    push_unique(fd_leaks, fb);
+                }
+            }
+        }
+        closedir(fdir);
+    }
+
+    std::string selinux_attr = trim(read_file_raw("/proc/self/attr/current", 128));
+
+    std::ostringstream dl, bt, fl;
     for (size_t i = 0; i < dirty_libs.size(); ++i) { if (i > 0) dl << ","; dl << dirty_libs[i]; }
     for (size_t i = 0; i < bad_threads.size(); ++i) { if (i > 0) bt << ","; bt << bad_threads[i]; }
+    for (size_t i = 0; i < fd_leaks.size(); ++i) { if (i > 0) fl << ","; fl << fd_leaks[i]; }
 
     std::ostringstream out;
     out << "smaps_readable=" << (!smaps.empty() ? "1" : "0")
         << "\ndirty_exec_kb=" << dirty_exec_kb
         << "\ndirty_libs=" << dl.str()
         << "\nbad_threads=" << bt.str()
+        << "\nfd_leaks=" << fl.str()
+        << "\nselinux_attr=" << selinux_attr
         << "\ntracer_pid=" << tracer_pid
         << "\nseccomp=" << seccomp;
     return env->NewStringUTF(out.str().c_str());
@@ -574,21 +704,28 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* env, jobject) {
     std::string selinux = trim(read_file_raw("/sys/fs/selinux/enforce", 64));
+    std::string selinux_attr = trim(read_file_raw("/proc/self/attr/current", 128));
     std::string proc_ver = trim(read_file_raw("/proc/version", 512));
+    std::string os_release = trim(read_file_raw("/proc/sys/kernel/osrelease", 256));
     struct utsname uts{};
-    std::string uname_rel, uname_ver;
+    struct utsname uts_raw{};
+    std::string uname_rel, uname_ver, uname_raw_rel;
     if (uname(&uts) == 0) {
         uname_rel = uts.release;
         uname_ver = uts.version;
     }
+    if (raw_uname_ret(&uts_raw) == 0) {
+        uname_raw_rel = uts_raw.release;
+    }
 
     std::string ro_kernel_ver = get_prop("ro.kernel.version");
-    std::string klow = to_lower(proc_ver + " " + uname_rel + " " + uname_ver + " " + ro_kernel_ver);
+    std::string klow = to_lower(proc_ver + " " + uname_rel + " " + uname_raw_rel + " " + os_release + " " + uname_ver + " " + ro_kernel_ver);
     std::vector<std::string> ktags;
     const char* suspicious_k[] = {
         "susfs", "kernelsu", "uksu", "finasu", "ksu", "apatch", "magisk",
         "lineage", "dirty", "zerokernel", "zerodays", "custom",
-        "sultan", "arter", "wild", "sukisu", "brene", "susdock", "rezygisk", "brezygisk"
+        "sultan", "arter", "wild", "sukisu", "brene", "susdock", "rezygisk", "brezygisk",
+        "zygisknext", "shamiko", "alwaysstrong", "nohello", "treatwheel"
     };
     for (const char* t : suspicious_k) {
         if (klow.find(t) != std::string::npos) ktags.emplace_back(t);
@@ -647,11 +784,15 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
     // When /proc/version is hidden by SELinux on Android 15+, mark status explicitly as unverified instead of blindly trusting -ab
     int builder_status = official_builder ? 1 : (proc_readable ? 0 : (has_ab_in_uname ? 2 : 0));
 
-    // Partial spoof_uname mismatch: ro.kernel.version vs uname().release prefix
+    // Partial spoof_uname mismatch: raw __NR_uname vs libc uname() vs /proc/sys/kernel/osrelease vs ro.kernel.version
     bool uname_prop_mismatch = false;
     if (!ro_kernel_ver.empty() && !uname_rel.empty() && uname_rel.rfind(ro_kernel_ver, 0) != 0 && ro_kernel_ver.rfind(uname_rel, 0) != 0) {
         uname_prop_mismatch = true;
     }
+    bool uname_src_mismatch = false;
+    if (!uname_raw_rel.empty() && !uname_rel.empty() && uname_raw_rel != uname_rel) uname_src_mismatch = true;
+    if (!os_release.empty() && !uname_rel.empty() && os_release != uname_rel) uname_src_mismatch = true;
+    if (!os_release.empty() && !uname_raw_rel.empty() && os_release != uname_raw_rel) uname_src_mismatch = true;
 
     std::ostringstream kt;
     for (size_t i = 0; i < ktags.size(); ++i) {
@@ -666,7 +807,10 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
 
     std::ostringstream out;
     out << "selinux=" << selinux
+        << "\nselinux_attr=" << selinux_attr
         << "\nuname_rel=" << uname_rel
+        << "\nuname_raw=" << uname_raw_rel
+        << "\nos_release=" << os_release
         << "\nro_kernel_ver=" << ro_kernel_ver
         << "\nproc_readable=" << (proc_readable ? "1" : "0")
         << "\nproc_version=" << proc_ver
@@ -674,6 +818,7 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
         << "\nofficial_kernel_builder=" << (official_builder ? "1" : "0")
         << "\nbuilder_status=" << builder_status
         << "\nuname_prop_mismatch=" << (uname_prop_mismatch ? "1" : "0")
+        << "\nuname_src_mismatch=" << (uname_src_mismatch ? "1" : "0")
         << "\nksu_prctl_hit=" << (ksu_prctl_hit ? "1" : "0")
         << "\nksu_prctl_ver=" << ksu_ver
         << "\ncustom_rom_props=" << rh.str()
