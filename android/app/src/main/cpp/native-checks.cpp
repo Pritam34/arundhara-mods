@@ -427,13 +427,27 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
     bool adb_rl_diff = (adb_rl == EACCES && adb_fac == ENOENT) || (adb_rl == ENOENT && adb_fac == EACCES);
     bool sus_path_hit = adb_hidden_enoent || adb_rl_diff;
 
-    // Tight-loop syscall timing differential (detects kernel sus_path lookup overhead)
-    int64_t t0 = now_ns();
-    for (int i = 0; i < 200; ++i) (void)raw_faccessat_ret("/data/adb", F_OK);
-    int64_t adb_ns = (now_ns() - t0) / 200;
-    int64_t t1 = now_ns();
-    for (int i = 0; i < 200; ++i) (void)raw_faccessat_ret("/data/zz_arundhara_none_91", F_OK);
-    int64_t none_ns = (now_ns() - t1) / 200;
+    // Multi-burst interleaved median syscall timing differential (detects kernel sus_path / tracepoint overhead)
+    auto bench_burst = [](const char* path, int n) -> int64_t {
+        int64_t t = now_ns();
+        for (int i = 0; i < n; ++i) (void)raw_faccessat_ret(path, F_OK);
+        return (now_ns() - t) / n;
+    };
+    std::vector<int64_t> adb_samples, sys_samples, none_samples;
+    adb_samples.reserve(5);
+    sys_samples.reserve(5);
+    none_samples.reserve(5);
+    for (int b = 0; b < 5; ++b) {
+        adb_samples.push_back(bench_burst("/data/adb", 120));
+        sys_samples.push_back(bench_burst("/data/system", 120));
+        none_samples.push_back(bench_burst("/data/zz_arundhara_none_91", 120));
+    }
+    std::sort(adb_samples.begin(), adb_samples.end());
+    std::sort(sys_samples.begin(), sys_samples.end());
+    std::sort(none_samples.begin(), none_samples.end());
+    int64_t adb_ns = adb_samples[2];
+    int64_t sys_ns = sys_samples[2];
+    int64_t none_ns = none_samples[2];
 
     std::ostringstream out;
     out << "arch="
@@ -454,6 +468,7 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDirectSyscalls(JNIEnv* 
         << "\nsys_errno=" << sys_fac << "/" << sys_stat
         << "\nnone_errno=" << none_fac << "/" << none_stat
         << "\nadb_ns=" << adb_ns
+        << "\nsys_ns=" << sys_ns
         << "\nnone_ns=" << none_ns;
     return env->NewStringUTF(out.str().c_str());
 }

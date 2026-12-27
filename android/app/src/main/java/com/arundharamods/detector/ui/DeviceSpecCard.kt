@@ -81,19 +81,23 @@ fun DeviceSpecCard(
         }
     }
 
-    val modelLabel = remember(remoteAsset.entry) {
-        remoteAsset.entry?.name?.takeIf { it.isNotBlank() } ?: run {
-            val market = if (com.arundharamods.detector.checks.NativeBridge.isLoaded) {
-                com.arundharamods.detector.checks.NativeBridge.parseKv(
-                    com.arundharamods.detector.checks.NativeBridge.probeKernelAndProps()
-                )["market_name"].orEmpty().trim()
-            } else ""
-            if (market.isNotBlank()) market else {
+    val marketName = remember {
+        if (com.arundharamods.detector.checks.NativeBridge.isLoaded) {
+            com.arundharamods.detector.checks.NativeBridge.parseKv(
+                com.arundharamods.detector.checks.NativeBridge.probeKernelAndProps()
+            )["market_name"].orEmpty().trim()
+        } else ""
+    }
+    val modelLabel = remember(marketName, remoteAsset.entry) {
+        // Prefer running ROM's ro.product.marketname so shared-codename siblings
+        // (e.g., klee: REDMI Turbo 5 vs POCO X8 Pro) never flip after catalog sync.
+        marketName.takeIf { it.isNotBlank() }
+            ?: remoteAsset.entry?.name?.takeIf { it.isNotBlank() }
+            ?: run {
                 val m = Build.MODEL.orEmpty().trim()
                 val mk = Build.MANUFACTURER.orEmpty().trim()
                 if (m.startsWith(mk, ignoreCase = true) || mk.isBlank()) m else "$mk $m"
             }
-        }
     }
     val codeSoc = remember(remoteAsset.entry) {
         val rawSoc = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != "unknown") {
@@ -149,9 +153,7 @@ fun DeviceSpecCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(cardShape)
-            .background(colors.surface)
-            .border(1.dp, colors.border, cardShape)
+            .appCardSurface(colors = colors, shape = cardShape)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         @Composable

@@ -39,10 +39,14 @@ object Phase2Checker {
             val sysErr = sc["sys_errno"].orEmpty()
             val noneErr = sc["none_errno"].orEmpty()
             val adbNs = sc["adb_ns"]?.toLongOrNull() ?: 0L
+            val sysNs = sc["sys_ns"]?.toLongOrNull() ?: 0L
             val noneNs = sc["none_ns"]?.toLongOrNull() ?: 0L
+            val refNs = maxOf(sysNs, noneNs)
+            val timingAnomaly = adbNs > 2500L && sysNs > 0L && noneNs > 0L &&
+                adbNs >= (refNs * 2.4).toLong() && (adbNs - refNs) >= 3500L
             val libcHooks = sc["libc_hooks"].orEmpty()
             val arch = sc["arch"] ?: "syscall"
-            val errnoMeta = "adb=[$adbErr] sys=[$sysErr] none=[$noneErr] (${adbNs}/${noneNs}ns)"
+            val errnoMeta = "adb=[$adbErr] sys=[$sysErr] none=[$noneErr] ($adbNs/$sysNs/${noneNs}ns)"
             when {
                 libcHooks.isNotBlank() -> {
                     penalty += 52
@@ -96,6 +100,18 @@ object Phase2Checker {
                             CheckStatus.ERROR,
                             "errno Diff",
                             "[$arch] EACCES vs ENOENT contradiction across syscalls: ${sc["errno_paths"]} · $errnoMeta."
+                        )
+                    )
+                }
+                timingAnomaly -> {
+                    penalty += 26
+                    val ratio = if (refNs > 0L) "%.1f".format(adbNs.toDouble() / refNs.toDouble()) else "?"
+                    items.add(
+                        CheckItem(
+                            "Multi-Syscall & Hooks",
+                            CheckStatus.WARN,
+                            "Timing Hook",
+                            "[$arch] Median faccessat(/data/adb) is ${ratio}x slower (+${adbNs - refNs}ns) than baseline /data/system & missing path — kernel tracepoint/SUSFS hook signature · $errnoMeta."
                         )
                     )
                 }

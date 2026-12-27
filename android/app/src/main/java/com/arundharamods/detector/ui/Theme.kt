@@ -1,10 +1,19 @@
 package com.arundharamods.detector.ui
 
 import android.os.Build
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -25,6 +34,9 @@ data class AppColors(
     val surfaceSolid: Color,
     val surfaceSoft: Color,
     val border: Color,
+    val glassTopSheen: Color,
+    val glassEdgeTop: Color,
+    val isGlass: Boolean,
     val text: Color,
     val muted: Color,
     val seed: Color,
@@ -44,6 +56,82 @@ data class AppColors(
     val dark: Boolean
 )
 
+/**
+ * Applies either crisp matte surface styling (Calm / Material You) or true layered
+ * frosted Soft Glass styling (tinted translucency + top-edge specular highlight).
+ */
+fun Modifier.appCardSurface(
+    colors: AppColors,
+    shape: Shape,
+    borderColor: Color = colors.border,
+    useSolidFallback: Boolean = false
+): Modifier {
+    val base = this.clip(shape)
+    return if (colors.isGlass && !useSolidFallback) {
+        base
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(colors.glassTopSheen, colors.surface)
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(colors.glassEdgeTop, borderColor.copy(alpha = 0.72f))
+                ),
+                shape = shape
+            )
+    } else {
+        base
+            .background(if (useSolidFallback) colors.surfaceSolid else colors.surface)
+            .border(1.dp, borderColor, shape)
+    }
+}
+
+/**
+ * Soft radial ambient backdrop orbs so translucent Soft Glass cards show visible depth
+ * across all Android versions (API 26–36+).
+ */
+@Composable
+fun GlassAmbientBackdrop(colors: AppColors, modifier: Modifier = Modifier) {
+    if (!colors.isGlass) return
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val orbAlpha1 = if (colors.dark) 0.24f else 0.16f
+        val orbAlpha2 = if (colors.dark) 0.18f else 0.13f
+        val orbAlpha3 = if (colors.dark) 0.14f else 0.10f
+
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(colors.seed.copy(alpha = orbAlpha1), Color.Transparent),
+                center = Offset(w * 0.16f, h * 0.14f),
+                radius = w * 0.78f
+            ),
+            radius = w * 0.78f,
+            center = Offset(w * 0.16f, h * 0.14f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(colors.seed2.copy(alpha = orbAlpha2), Color.Transparent),
+                center = Offset(w * 0.88f, h * 0.42f),
+                radius = w * 0.72f
+            ),
+            radius = w * 0.72f,
+            center = Offset(w * 0.88f, h * 0.42f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(colors.pass.copy(alpha = orbAlpha3), Color.Transparent),
+                center = Offset(w * 0.25f, h * 0.82f),
+                radius = w * 0.68f
+            ),
+            radius = w * 0.68f,
+            center = Offset(w * 0.25f, h * 0.82f)
+        )
+    }
+}
+
 @Composable
 fun rememberAppColors(
     design: DesignStyle,
@@ -52,6 +140,7 @@ fun rememberAppColors(
     useWallpaperDynamic: Boolean
 ): AppColors {
     val context = LocalContext.current
+    val isGlass = design == DesignStyle.HYPEROS
     val dynamicScheme = if (design == DesignStyle.MATERIAL && useWallpaperDynamic && Build.VERSION.SDK_INT >= 31) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else null
@@ -67,6 +156,8 @@ fun rememberAppColors(
     val surfaceSolid: Color
     val surfaceSoft: Color
     val border: Color
+    val glassTopSheen: Color
+    val glassEdgeTop: Color
     val text: Color
     val muted: Color
 
@@ -75,29 +166,83 @@ fun rememberAppColors(
         surfaceSolid = dynamicScheme.surfaceContainerHigh
         surfaceSoft = dynamicScheme.surfaceContainerHighest
         border = dynamicScheme.outlineVariant.copy(alpha = 0.50f)
+        glassTopSheen = surface
+        glassEdgeTop = border
         text = dynamicScheme.onSurface
         muted = dynamicScheme.onSurfaceVariant
     } else if (palette == PalettePreset.ROSE) {
-        val softMix = if (design == DesignStyle.HYPEROS) 0.06f else 0.02f
-        surface = if (dark) lerp(Color(0xFF181316), seed, softMix) else lerp(Color.White, seed, softMix * 0.4f)
-        surfaceSolid = if (dark) Color(0xFF1B1519) else Color.White
-        surfaceSoft = if (dark) Color(0xFF231B20) else Color(0xFFF5EBF0)
-        border = if (dark) Color(0xFF34262E) else Color(0xFFE8D7DF)
+        if (isGlass) {
+            surface = if (dark) {
+                lerp(Color(0xFF1D1419), seed, 0.14f).copy(alpha = 0.66f)
+            } else {
+                lerp(Color.White, seed, 0.08f).copy(alpha = 0.72f)
+            }
+            surfaceSolid = if (dark) Color(0xFF1E161B) else Color(0xFFFFFAFC)
+            surfaceSoft = if (dark) {
+                lerp(Color(0xFF281D24), seed, 0.12f).copy(alpha = 0.76f)
+            } else {
+                lerp(Color(0xFFF6ECF0), seed, 0.06f).copy(alpha = 0.78f)
+            }
+            border = if (dark) Color(0xFF533B48).copy(alpha = 0.72f) else Color(0xFFE4CAD6).copy(alpha = 0.85f)
+            glassTopSheen = if (dark) {
+                lerp(Color(0xFF2B1D25), Color.White, 0.08f).copy(alpha = 0.72f)
+            } else {
+                Color.White.copy(alpha = 0.90f)
+            }
+            glassEdgeTop = if (dark) {
+                lerp(Color.White, seed, 0.35f).copy(alpha = 0.28f)
+            } else {
+                Color.White.copy(alpha = 0.95f)
+            }
+        } else {
+            surface = if (dark) lerp(Color(0xFF181316), seed, 0.02f) else lerp(Color.White, seed, 0.008f)
+            surfaceSolid = if (dark) Color(0xFF1B1519) else Color.White
+            surfaceSoft = if (dark) Color(0xFF231B20) else Color(0xFFF5EBF0)
+            border = if (dark) Color(0xFF34262E) else Color(0xFFE8D7DF)
+            glassTopSheen = surface
+            glassEdgeTop = border
+        }
         text = if (dark) Color(0xFFF3ECEF) else Color(0xFF1C1317)
         muted = if (dark) Color(0xFFA08E97) else Color(0xFF6E5A63)
     } else {
-        val neutralTint = if (design == DesignStyle.HYPEROS) 0.05f else 0.01f
-        surface = if (dark) lerp(Color(0xFF13171D), seed, neutralTint) else lerp(Color.White, seed, neutralTint * 0.5f)
-        surfaceSolid = if (dark) Color(0xFF161B22) else Color.White
-        surfaceSoft = if (dark) Color(0xFF1B212A) else Color(0xFFEDF0F4)
-        border = if (dark) Color(0xFF252C36) else Color(0xFFDCE1E8)
+        if (isGlass) {
+            surface = if (dark) {
+                lerp(Color(0xFF161C24), seed, 0.13f).copy(alpha = 0.66f)
+            } else {
+                lerp(Color.White, seed, 0.07f).copy(alpha = 0.74f)
+            }
+            surfaceSolid = if (dark) Color(0xFF181E27) else Color(0xFFFCFDFF)
+            surfaceSoft = if (dark) {
+                lerp(Color(0xFF1F2733), seed, 0.10f).copy(alpha = 0.76f)
+            } else {
+                lerp(Color(0xFFEEF2F6), seed, 0.05f).copy(alpha = 0.78f)
+            }
+            border = if (dark) Color(0xFF384556).copy(alpha = 0.72f) else Color(0xFFD2DAE6).copy(alpha = 0.85f)
+            glassTopSheen = if (dark) {
+                lerp(Color(0xFF222B38), Color.White, 0.08f).copy(alpha = 0.72f)
+            } else {
+                Color.White.copy(alpha = 0.90f)
+            }
+            glassEdgeTop = if (dark) {
+                lerp(Color.White, seed, 0.35f).copy(alpha = 0.28f)
+            } else {
+                Color.White.copy(alpha = 0.95f)
+            }
+        } else {
+            surface = if (dark) lerp(Color(0xFF13171D), seed, 0.01f) else lerp(Color.White, seed, 0.005f)
+            surfaceSolid = if (dark) Color(0xFF161B22) else Color.White
+            surfaceSoft = if (dark) Color(0xFF1B212A) else Color(0xFFEDF0F4)
+            border = if (dark) Color(0xFF252C36) else Color(0xFFDCE1E8)
+            glassTopSheen = surface
+            glassEdgeTop = border
+        }
         text = if (dark) Color(0xFFE8EDF2) else Color(0xFF14181F)
         muted = if (dark) Color(0xFF8B96A5) else Color(0xFF5D6775)
     }
 
     val radius = when (design) {
         DesignStyle.CALM -> 14f
-        DesignStyle.HYPEROS -> 20f
+        DesignStyle.HYPEROS -> 22f
         DesignStyle.MATERIAL -> 24f
     }
 
@@ -107,6 +252,9 @@ fun rememberAppColors(
         surfaceSolid = surfaceSolid,
         surfaceSoft = surfaceSoft,
         border = border,
+        glassTopSheen = glassTopSheen,
+        glassEdgeTop = glassEdgeTop,
+        isGlass = isGlass,
         text = text,
         muted = muted,
         seed = seed,
