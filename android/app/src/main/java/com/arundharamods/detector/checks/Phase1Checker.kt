@@ -503,10 +503,11 @@ object Phase1Checker {
             val xposedMods = mutableListOf<String>()
             val nativeLibHits = mutableListOf<String>()
             val repackLabels = mutableListOf<String>()
-            val badNativePrefixes = listOf(
-                "libmagisk", "libbusybox", "libksud", "libkernelsu", "libapatch",
-                "libzygisk", "liblsplant", "libxposed", "libfrida", "libsusfs", "libtricky"
-            )
+            // Only match actual root-hook framework libraries. Broad prefixes such as
+            // "libmagisk" / "libfrida" false-positive on stock banking & finance apps that
+            // ship anti-tamper detection SDKs (e.g. Angel One's libmagisk-lib.so and
+            // libfrida-detect-lib.so).
+            val badNativePrefixes = ROOT_FRAMEWORK_NATIVE_PREFIXES
             val labelTokens = listOf(
                 "magisk", "kernelsu", "ksunext", "sukisu", "resukisu", "finasu",
                 "yukisu", "kazesu", "originsu", "wildksu", "bakasu", "apatch",
@@ -596,6 +597,15 @@ object Phase1Checker {
         val clean = score >= 85 && items.none { it.status == CheckStatus.ERROR }
         return PhaseResult(score = score, clean = clean, items = items)
     }
+
+    private val ROOT_FRAMEWORK_NATIVE_PREFIXES = listOf(
+        // Magisk app native libraries (not "-lib.so" anti-tamper detectors)
+        "libmagisk32", "libmagisk64", "libmagiskinit", "libmagiskpolicy", "libmagiskboot", "libmagisk.so",
+        "libbusybox", "libksud", "libkernelsu", "libapatch",
+        "libzygisk", "liblsplant", "libxposed", "libsusfs", "libtricky",
+        // Frida instrumentation gadget/agent (not libfrida-detect-*.so detectors)
+        "libfrida-gadget", "libfrida-agent", "libfrida-core"
+    )
 
     private fun medianQueryNs(pm: PackageManager, pkg: String): Long {
         val samples = LongArray(5)
