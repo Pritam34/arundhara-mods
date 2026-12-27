@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -116,8 +117,10 @@ import com.arundharamods.detector.ui.GlassAmbientBackdrop
 import com.arundharamods.detector.ui.PhiTokens
 import com.arundharamods.detector.ui.ScanIntroOverlay
 import com.arundharamods.detector.ui.WelcomeIntroOverlay
+import com.arundharamods.detector.ui.appAccentSurface
 import com.arundharamods.detector.ui.appCardSurface
 import com.arundharamods.detector.ui.rememberAppColors
+import com.arundharamods.detector.ui.themedSwitchColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -684,7 +687,8 @@ fun ArundharaModsApp() {
             ModalBottomSheet(
                 onDismissRequest = { showSettings = false },
                 sheetState = sheetState,
-                containerColor = colors.surfaceSolid
+                containerColor = colors.surfaceSolid,
+                dragHandle = { BottomSheetDefaults.DragHandle(color = colors.border) }
             ) {
                 val fieldColors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = colors.text,
@@ -710,22 +714,32 @@ fun ArundharaModsApp() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.bg)
-                                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (colors.isGlass) colors.surfaceSoft else colors.bg)
+                                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             DesignStyle.entries.forEach { d ->
                                 val selected = design == d
+                                val segShape = RoundedCornerShape(if (colors.isGlass) 12.dp else 8.dp)
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) colors.seed else Color.Transparent)
+                                        .then(
+                                            if (selected) Modifier.appAccentSurface(colors, segShape)
+                                            else Modifier.clip(segShape)
+                                        )
                                         .clickable {
                                             design = d
-                                            prefs.edit().putString("design_style", d.name).apply()
+                                            val edit = prefs.edit().putString("design_style", d.name)
+                                            // Material You means wallpaper-derived dynamic colors:
+                                            // automatically enable them when this style is selected.
+                                            if (d == DesignStyle.MATERIAL && android.os.Build.VERSION.SDK_INT >= 31) {
+                                                useWallpaperDynamic = true
+                                                edit.putBoolean("use_wallpaper_dynamic", true)
+                                            }
+                                            edit.apply()
                                         }
                                         .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
@@ -764,7 +778,7 @@ fun ArundharaModsApp() {
                                         }
                                 )
                             }
-                            if (design == DesignStyle.MATERIAL) {
+                            if (design == DesignStyle.MATERIAL && android.os.Build.VERSION.SDK_INT >= 31) {
                                 SmallToggleChip(
                                     label = "Wallpaper",
                                     selected = useWallpaperDynamic,
@@ -795,11 +809,14 @@ fun ArundharaModsApp() {
                             ) {
                                 listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
                                     val selected = themeMode == mode
+                                    val segShape = RoundedCornerShape(if (colors.isGlass) 12.dp else 8.dp)
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (selected) colors.seed else Color.Transparent)
+                                            .then(
+                                                if (selected) Modifier.appAccentSurface(colors, segShape)
+                                                else Modifier.clip(segShape)
+                                            )
                                             .clickable {
                                                 themeMode = mode
                                                 prefs.edit().putString("theme_mode", mode).apply()
@@ -914,8 +931,7 @@ fun ArundharaModsApp() {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.seed)
+                                    .appAccentSurface(colors, if (colors.isGlass) CircleShape else RoundedCornerShape(10.dp))
                                     .clickable { checkUpdates(showDialogOnAvailable = true) }
                                     .padding(vertical = 9.dp),
                                 contentAlignment = Alignment.Center
@@ -1513,9 +1529,8 @@ private fun OverallSummaryCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.seed)
+                        .height(46.dp)
+                        .appAccentSurface(colors, if (colors.isGlass) CircleShape else RoundedCornerShape(10.dp))
                         .clickable(onClick = onRescan),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1565,15 +1580,19 @@ private fun CategoryFilterBar(
                 !hasErr && res.score >= 55 -> colors.warn
                 else -> colors.err
             }
+            val tabShape = RoundedCornerShape(if (colors.isGlass) 14.dp else 8.dp)
             Row(
                 modifier = Modifier
                     .weight(if (id == 0) 0.72f else 1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) colors.surfaceSoft else Color.Transparent)
-                    .border(
-                        width = if (active) 1.dp else 0.dp,
-                        color = if (active) colors.seed.copy(alpha = 0.45f) else Color.Transparent,
-                        shape = RoundedCornerShape(8.dp)
+                    .then(
+                        when {
+                            colors.isGlass && active -> Modifier.appCardSurface(colors, tabShape)
+                            active -> Modifier
+                                .clip(tabShape)
+                                .background(colors.surfaceSoft)
+                                .border(1.dp, colors.seed.copy(alpha = 0.45f), tabShape)
+                            else -> Modifier.clip(tabShape)
+                        }
                     )
                     .clickable { onSelect(id) }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -1748,12 +1767,11 @@ private fun SettingsGroup(
     colors: AppColors,
     content: @Composable () -> Unit
 ) {
+    val groupShape = RoundedCornerShape(if (colors.isGlass) 22.dp else 14.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.bg)
-            .border(1.dp, colors.border, RoundedCornerShape(14.dp))
+            .appCardSurface(colors = colors, shape = groupShape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1779,7 +1797,7 @@ private fun SettingSwitchRow(label: String, checked: Boolean, colors: AppColors,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, colors = themedSwitchColors(colors))
     }
 }
 
@@ -1808,11 +1826,19 @@ private fun SmallToggleChip(
     colors: AppColors,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(if (colors.isGlass) 13.dp else 8.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) colors.seed else colors.surfaceSoft)
-            .border(1.dp, if (selected) colors.seed else colors.border, RoundedCornerShape(8.dp))
+            .then(
+                if (selected) {
+                    Modifier.appAccentSurface(colors, shape)
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .background(colors.surfaceSoft)
+                        .border(1.dp, colors.border, shape)
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
