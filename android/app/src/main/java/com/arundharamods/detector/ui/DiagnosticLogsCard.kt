@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -316,7 +314,7 @@ fun DiagnosticLogsCard(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.bg)
                         .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                        .verticalScroll(rememberScrollState())
+                        .bounceVerticalScroll(rememberBounceScrollState())
                         .padding(10.dp)
                 ) {
                     Text(
