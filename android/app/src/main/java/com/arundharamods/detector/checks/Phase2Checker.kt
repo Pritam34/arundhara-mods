@@ -407,7 +407,7 @@ object Phase2Checker {
             val digestShort = if (vbDigest.length >= 12) "${vbDigest.take(12)}…" else vbDigest.ifBlank { "hidden" }
             val procNote = when {
                 procReadable -> procVer.take(90)
-                builderStatus == 2 -> "/proc/version hidden (GKI -ab uname unverified)"
+                builderStatus == 2 -> "/proc/version hidden (unverified on Android 15+)"
                 else -> "/proc/version hidden"
             }
             items.add(
