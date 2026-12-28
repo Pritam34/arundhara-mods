@@ -369,7 +369,8 @@ std::string scan_mounts_raw() {
     const char* bad_tokens[] = {
         "magisk", "kernelsu", "uksu", "yukisu", "kazesu", "originsu",
         "resukisu", "bakasu", "sukisu", "wildksu", "finasu", "folkpatch",
-        "ksu", "apatch", "susfs", "brene", "susdock", "zygisk", "zygisknext",
+        "ksud", "ksu_driver", "ksu_fdwrapper", "ksu_file", "susfs4ksu",
+        "/data/adb/ksu", "apatch", "susfs", "brene", "susdock", "zygisk", "zygisknext",
         "zygisksu", "rezygisk", "brezygisk", "yukizygisk", "nyazygisk", "folkzygisk",
         "worker", "debug_ramdisk", "shamiko", "nohello", "treatwheel", "modules",
         "oh_my_keymint", "trickystore", "tricky_store", "alwaysstrong", "playintegrityfix"
@@ -838,8 +839,9 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeKernelAndProps(JNIEnv* 
                                 proc_low.find("susfs") == std::string::npos &&
                                 ktags.empty();
     bool official_builder = official_builder_proc || (proc_readable && official_builder_gki);
-    // When /proc/version is hidden by SELinux on Android 15+, mark status explicitly as unverified instead of blindly trusting -ab
-    int builder_status = official_builder ? 1 : (proc_readable ? 0 : (has_ab_in_uname ? 2 : 0));
+    // When /proc/version is hidden by SELinux on Android 15+, mark status explicitly as unverified.
+    // Non-GKI OEM kernels (e.g. Samsung Exynos -android13-3-<build>) also lose /proc/version on Android 16.
+    int builder_status = official_builder ? 1 : (proc_readable ? 0 : 2);
 
     // Partial spoof_uname mismatch: raw __NR_uname vs libc uname() vs /proc/sys/kernel/osrelease vs ro.kernel.version
     bool uname_prop_mismatch = false;
