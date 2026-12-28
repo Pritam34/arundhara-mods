@@ -340,8 +340,12 @@ object Phase3Attestation {
             val teeOsYm = parsed.osPatchLevel?.toString()?.take(6).orEmpty()
             val teeVendorYm = parsed.vendorPatchLevel?.toString()?.take(6).orEmpty()
             val teeBootYm = parsed.bootPatchLevel?.toString()?.take(6).orEmpty()
-            val patchMismatch = (teeOsYm.length == 6 && osPatchYm.length == 6 && teeOsYm != osPatchYm) ||
-                (teeVendorYm.length == 6 && vendorPatchYm.length == 6 && teeVendorYm != vendorPatchYm)
+            val osPatchMismatch = teeOsYm.length == 6 && osPatchYm.length == 6 && teeOsYm != osPatchYm
+            val vendorPatchMismatch = teeVendorYm.length == 6 && vendorPatchYm.length == 6 && teeVendorYm != vendorPatchYm
+            val patchMismatch = osPatchMismatch || vendorPatchMismatch
+            val teeVerifiedLocked = nonceOk && !propMismatch &&
+                teeVbHash.isNotBlank() && propVbDigest.isNotBlank() && teeVbHash == propVbDigest &&
+                rotLocked == true && rotState == "green" && !hasCustomRomProps
             fun ymToMonths(ym: String): Int? = if (ym.length == 6) {
                 val y = ym.take(4).toIntOrNull() ?: return null
                 val m = ym.substring(4, 6).toIntOrNull() ?: return null
@@ -365,14 +369,36 @@ object Phase3Attestation {
                         )
                     )
                 }
-                patchMismatch -> {
+                osPatchMismatch -> {
                     penalty += 30
                     items.add(
                         CheckItem(
                             "App ID & Patch Tags",
                             CheckStatus.WARN,
                             "Patch Drift",
-                            "TEE patch (os=${teeOsYm.ifBlank { "?" }}, vendor=${teeVendorYm.ifBlank { "?" }}) differs from OS props (os=$osPatchYm, vendor=$vendorPatchYm)."
+                            "TEE os patch (${teeOsYm.ifBlank { "?" }}) differs from OS prop (${osPatchYm.ifBlank { "?" }})" +
+                                if (vendorPatchMismatch) "; TEE vendor=${teeVendorYm.ifBlank { "?" }} vs prop=${vendorPatchYm.ifBlank { "?" }}." else "."
+                        )
+                    )
+                }
+                vendorPatchMismatch && teeVerifiedLocked -> {
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.INFO,
+                            "Vendor Patch Lag",
+                            "TEE vendor patch (${teeVendorYm.ifBlank { "?" }}) lags OS prop (${vendorPatchYm.ifBlank { "?" }}) while RootOfTrust is locked/green and vbmeta hash matched — common OEM OTA vendor lag; info only."
+                        )
+                    )
+                }
+                vendorPatchMismatch -> {
+                    penalty += 30
+                    items.add(
+                        CheckItem(
+                            "App ID & Patch Tags",
+                            CheckStatus.WARN,
+                            "Patch Drift",
+                            "TEE vendor patch (${teeVendorYm.ifBlank { "?" }}) differs from OS prop (${vendorPatchYm.ifBlank { "?" }})."
                         )
                     )
                 }

@@ -15,7 +15,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -42,10 +41,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,11 +109,13 @@ import com.arundharamods.detector.checks.UpdateChecker
 import com.arundharamods.detector.checks.UpdateState
 import com.arundharamods.detector.ui.AppColors
 import com.arundharamods.detector.ui.BearDuoPeek
+import com.arundharamods.detector.ui.bounceVerticalScroll
+import com.arundharamods.detector.ui.rememberBounceScrollState
 import com.arundharamods.detector.ui.DeviceSpecCard
 import com.arundharamods.detector.ui.DiagnosticLogsCard
 import com.arundharamods.detector.ui.GlassAmbientBackdrop
 import com.arundharamods.detector.ui.PhiTokens
-import com.arundharamods.detector.ui.ScanIntroOverlay
+import com.arundharamods.detector.ui.ScanLoadingOverlay
 import com.arundharamods.detector.ui.WelcomeIntroOverlay
 import com.arundharamods.detector.ui.appAccentSurface
 import com.arundharamods.detector.ui.appCardSurface
@@ -191,8 +190,6 @@ fun ArundharaModsApp() {
     var showSettings by remember { mutableStateOf(false) }
     var showIntro by remember { mutableStateOf(true) }
     var introPlayId by remember { mutableIntStateOf(0) }
-    var showScanIntro by remember { mutableStateOf(false) }
-    var scanIntroPlayId by remember { mutableIntStateOf(0) }
     var outroProgress by remember { mutableFloatStateOf(0f) }
     val wasStopped = remember { BooleanArray(1) }
     val suppressResumeIntro = remember { BooleanArray(1) }
@@ -362,23 +359,23 @@ fun ArundharaModsApp() {
     val expandedCats = remember { mutableStateMapOf(1 to false, 2 to false, 3 to false) }
     var isScanningAll by remember { mutableStateOf(false) }
     var isDeepScanning by remember { mutableStateOf(false) }
+    var scanOverlayVisible by remember { mutableStateOf(false) }
     var deepProgress by remember { mutableStateOf(DeepScanProgress()) }
     var lastDeepSummary by remember { mutableStateOf<String?>(null) }
     var activeScanLabel by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Easy, 2 = Moderate, 3 = Advanced
     var customPhoto by remember { mutableStateOf<Bitmap?>(null) }
 
-    fun runAllChecks(deep: Boolean = true, playScanIntro: Boolean = true) {
+    fun runAllChecks(deep: Boolean = true) {
         if (isScanningAll) return
-        if (deep && playScanIntro && !showIntro) {
-            scanIntroPlayId++
-            showScanIntro = true
-        }
         isScanningAll = true
         isDeepScanning = deep
         if (deep) {
             deepProgress = DeepScanProgress(0.02f, 0, "Stage 1/6 · Full Package Audit", "Preparing full device scan…")
             lastDeepSummary = null
+            // Enter the Hex Inspector in the same frame the scan begins, so the
+            // dashboard never flashes a half-scanned state before the transition.
+            scanOverlayVisible = true
         }
         val tScanStart = android.os.SystemClock.elapsedRealtime()
         results.clear()
@@ -391,7 +388,11 @@ fun ArundharaModsApp() {
 
         val reportProgress: (DeepScanProgress) -> Unit = { p ->
             scope.launch(Dispatchers.Main.immediate) {
-                deepProgress = p
+                // Drop late background progress emitted after the scan already
+                // landed on its real 100% completion state.
+                if (isScanningAll && isDeepScanning) {
+                    deepProgress = p
+                }
             }
         }
 
@@ -451,6 +452,18 @@ fun ArundharaModsApp() {
             if (autoUploadLogs && logServerUrl.isNotBlank()) {
                 uploadLatestLog()
             }
+        }
+    }
+
+    val scanOverlayActive = isScanningAll && isDeepScanning && !showIntro
+    LaunchedEffect(scanOverlayActive) {
+        if (scanOverlayActive) {
+            scanOverlayVisible = true
+        } else if (scanOverlayVisible) {
+            // Real scan is already at 100%: let the completion beat play, then
+            // run the mirrored outro as results settle in behind the overlay.
+            delay(520)
+            scanOverlayVisible = false
         }
     }
 
@@ -545,12 +558,12 @@ fun ArundharaModsApp() {
                 .navigationBarsPadding()
         ) {
             val isTablet = maxWidth >= 680.dp
-            val scrollState = rememberScrollState()
+            val scrollState = rememberBounceScrollState()
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(scrollState)
+                    .bounceVerticalScroll(scrollState)
                     .padding(horizontal = PhiTokens.s4, vertical = PhiTokens.s3),
                 verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)
             ) {
@@ -631,6 +644,11 @@ fun ArundharaModsApp() {
 
                 val categoriesBlock: @Composable () -> Unit = {
                     Column(verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)) {
+                        FlaggedFindingsCard(
+                            results = results,
+                            visible = !isScanningAll,
+                            colors = colors
+                        )
                         // Difficulty filter / progress pills (All · Easy · Moderate · Advanced)
                         CategoryFilterBar(
                             selected = selectedFilter,
@@ -704,7 +722,7 @@ fun ArundharaModsApp() {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .bounceVerticalScroll(rememberBounceScrollState())
                         .padding(horizontal = PhiTokens.s4, vertical = PhiTokens.s2)
                         .navigationBarsPadding(),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1145,7 +1163,7 @@ fun ArundharaModsApp() {
                             color = colors.muted,
                             fontSize = 12.5.sp,
                             lineHeight = 17.5.sp,
-                            modifier = Modifier.verticalScroll(rememberScrollState()).weight(1f, fill = false)
+                            modifier = Modifier.bounceVerticalScroll(rememberBounceScrollState()).weight(1f, fill = false)
                         )
 
                         if (isDownloading) {
@@ -1270,13 +1288,11 @@ fun ArundharaModsApp() {
             )
         }
 
-        if (showScanIntro && !showIntro) {
-            ScanIntroOverlay(
-                colors = colors,
-                onFinished = { showScanIntro = false },
-                replayKey = scanIntroPlayId
-            )
-        }
+        ScanLoadingOverlay(
+            visible = scanOverlayVisible,
+            colors = colors,
+            progress = deepProgress
+        )
     }
 }
 
@@ -1554,6 +1570,193 @@ private fun OverallSummaryCard(
     }
 }
 
+private data class FlaggedFinding(
+    val tier: TierSpec,
+    val item: CheckItem
+)
+
+@Composable
+private fun FlaggedFindingsCard(
+    results: Map<Int, PhaseResult>,
+    visible: Boolean,
+    colors: AppColors
+) {
+    if (!visible) return
+    val findings = remember(results) {
+        buildList {
+            TIERS.forEach { tier ->
+                val res = results[tier.id] ?: return@forEach
+                val flagged = res.items.filter { it.status == CheckStatus.ERROR || it.status == CheckStatus.WARN }
+                flagged.forEach { add(FlaggedFinding(tier, it)) }
+                if (flagged.isEmpty() && !res.clean) {
+                    add(
+                        FlaggedFinding(
+                            tier,
+                            CheckItem(
+                                title = "Tier flagged",
+                                status = CheckStatus.WARN,
+                                value = "${res.score}/100",
+                                detail = "This tier scored below the clean threshold. Expand the tier below for the complete check log."
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+    if (findings.isEmpty()) return
+
+    val errCount = findings.count { it.item.status == CheckStatus.ERROR }
+    val warnCount = findings.count { it.item.status == CheckStatus.WARN }
+    val accent = if (errCount > 0) colors.err else colors.warn
+
+    val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .appCardSurface(
+                colors = colors,
+                shape = shape,
+                borderColor = accent.copy(alpha = 0.55f)
+            )
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.18f))
+                    )
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                }
+                Column {
+                    Text(
+                        text = "DIAGNOSTIC FINDINGS",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.6.sp
+                    )
+                    Text(
+                        text = "Highlighted checks that need your attention",
+                        color = colors.muted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            val badgeShape = RoundedCornerShape(7.dp)
+            Text(
+                text = buildString {
+                    if (errCount > 0) append("$errCount ERR")
+                    if (errCount > 0 && warnCount > 0) append(" · ")
+                    if (warnCount > 0) append("$warnCount WARN")
+                },
+                color = accent,
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(badgeShape)
+                    .background(accent.copy(alpha = 0.12f))
+                    .border(1.dp, accent.copy(alpha = 0.50f), badgeShape)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+
+        findings.forEach { finding ->
+            val item = finding.item
+            val statusCol = if (item.status == CheckStatus.ERROR) colors.err else colors.warn
+            val rowShape = RoundedCornerShape(if (colors.isGlass) 14.dp else 10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(rowShape)
+                    .background(statusCol.copy(alpha = 0.09f))
+                    .border(1.dp, statusCol.copy(alpha = 0.42f), rowShape)
+                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = finding.tier.tier,
+                        color = colors.seed,
+                        fontSize = 8.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.seed.copy(alpha = 0.13f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                    Text(
+                        text = item.title,
+                        color = colors.text,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = item.value,
+                        color = statusCol,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val tagShape = RoundedCornerShape(4.dp)
+                    Text(
+                        text = if (item.status == CheckStatus.ERROR) "ERROR" else "WARN",
+                        color = statusCol,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(tagShape)
+                            .background(statusCol.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = item.detail,
+                        color = colors.muted,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Full tier-by-tier breakdown is expanded below.",
+            color = colors.muted.copy(alpha = 0.8f),
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+}
+
 @Composable
 private fun CategoryFilterBar(
     selected: Int,
@@ -1700,7 +1903,8 @@ private fun CategoryCard(
         if (expanded && result != null) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 result?.items?.forEach { item ->
-                    var itemOpen by remember(item) { mutableStateOf(item.status == CheckStatus.ERROR || item.status == CheckStatus.WARN) }
+                    val flagged = item.status == CheckStatus.ERROR || item.status == CheckStatus.WARN
+                    var itemOpen by remember(item) { mutableStateOf(flagged) }
                     val statusCol = when (item.status) {
                         CheckStatus.OK -> colors.pass
                         CheckStatus.WARN -> colors.warn
@@ -1714,11 +1918,21 @@ private fun CategoryCard(
                             .height(1.dp)
                             .background(colors.border.copy(alpha = 0.55f))
                     )
+                    val rowShape = RoundedCornerShape(if (colors.isGlass) 12.dp else 8.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (flagged) {
+                                    Modifier
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        .clip(rowShape)
+                                        .background(statusCol.copy(alpha = 0.09f))
+                                        .border(1.dp, statusCol.copy(alpha = 0.42f), rowShape)
+                                } else Modifier
+                            )
                             .clickable { itemOpen = !itemOpen }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = if (flagged) 8.dp else 16.dp, vertical = if (flagged) 7.dp else 10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1730,8 +1944,36 @@ private fun CategoryCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
-                                Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusCol))
-                                Text(item.title, color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                if (flagged) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clip(CircleShape)
+                                                .background(statusCol.copy(alpha = 0.18f))
+                                        )
+                                        Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusCol))
+                                    }
+                                    Text(
+                                        text = if (item.status == CheckStatus.ERROR) "ERR" else "WARN",
+                                        color = statusCol,
+                                        fontSize = 7.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(statusCol.copy(alpha = 0.14f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                } else {
+                                    Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusCol))
+                                }
+                                Text(
+                                    item.title,
+                                    color = if (flagged) colors.text else colors.text,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (flagged) FontWeight.SemiBold else FontWeight.Medium
+                                )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -1739,21 +1981,21 @@ private fun CategoryCard(
                                     color = statusCol,
                                     fontSize = 10.5.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = if (flagged) FontWeight.Bold else FontWeight.Medium
                                 )
                                 Text(if (itemOpen) "−" else "+", color = colors.muted, fontSize = 12.sp)
                             }
                         }
-                        AnimatedVisibility(visible = itemOpen) {
+                        if (itemOpen) {
                             Text(
                                 text = item.detail,
-                                color = colors.muted,
+                                color = if (flagged) colors.text.copy(alpha = 0.78f) else colors.muted,
                                 fontSize = 11.sp,
                                 lineHeight = 15.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 15.dp, top = 6.dp)
+                                    .padding(start = if (flagged) 0.dp else 15.dp, top = 6.dp)
                             )
                         }
                     }

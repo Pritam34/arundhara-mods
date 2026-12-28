@@ -39,7 +39,8 @@ object DeviceCatalog {
     private const val TECHAPI_CACHE_MS = 14L * 24L * 60L * 60L * 1000L
 
     fun load(context: Context, repoInput: String, deviceCode: String = Build.DEVICE.orEmpty()): RemoteDeviceAsset {
-        val code = deviceCode.trim().lowercase()
+        val rawCode = deviceCode.trim()
+        val code = rawCode.lowercase()
         if (code.isBlank()) return RemoteDeviceAsset()
         val repo = UpdateChecker.normalizeRepo(repoInput)
         val rawBase = "https://raw.githubusercontent.com/$repo/main"
@@ -51,7 +52,7 @@ object DeviceCatalog {
 
         // 1. Optional self-hosted GitHub devices.json
         val jsonText = fetchTextWithCache("$rawBase/devices.json", jsonCache, IMAGE_CACHE_MS)
-        val ghEntry = jsonText?.let { parseGitHubEntry(it, code) }
+        val ghEntry = jsonText?.let { parseGitHubEntry(it, rawCode) }
 
         // 2. Automatic GetTechAPI/TechAPI (~2 KB) lookup for real SoC, mm dimensions & camera count
         val techEntry = loadTechApi(code, techCache, ghEntry?.name)
@@ -73,10 +74,18 @@ object DeviceCatalog {
             else -> ghEntry
         }
 
-        // 3. Optional real photo from GitHub device-images/<codename>.png
-        val candidatePath = ghEntry?.imagePath?.trim('/')?.ifBlank { null } ?: "device-images/$code.png"
-        val imgBytes = fetchBytesWithCache("$rawBase/$candidatePath", imgCache, IMAGE_CACHE_MS)
-        val bmp = imgBytes?.let { decodeScaled(it, 720) }
+        // 3. Optional real photo from GitHub device-images/<image path>
+        val candidatePaths = buildList {
+            ghEntry?.imagePath?.trim('/')?.ifBlank { null }?.let { add(it) }
+            if (isEmpty()) {
+                add("device-images/$rawCode.png")
+                if (code != rawCode) add("device-images/$code.png")
+            }
+        }
+        val bmp = candidatePaths.firstNotNullOfOrNull { path ->
+            val imgBytes = fetchBytesWithCache("$rawBase/$path", imgCache, IMAGE_CACHE_MS)
+            imgBytes?.let { decodeScaled(it, 720) }
+        }
         return if (bmp != null) {
             RemoteDeviceAsset(entry = merged, bitmap = bmp, source = "github")
         } else {
@@ -169,7 +178,16 @@ object DeviceCatalog {
 
     private fun parseGitHubEntry(raw: String, code: String): DeviceCatalogEntry? = runCatching {
         val root = JSONObject(raw)
-        val obj = root.optJSONObject(code) ?: return null
+        // Catalog codenames preserve OEM casing (e.g. Infinix-X6833B, TECNO-KJ5)
+        // while some ROMs report Build.DEVICE in another case, so match
+        // case-insensitively instead of relying on an exact lowercased key.
+        val target = code.lowercase()
+        val obj = root.optJSONObject(code)
+            ?: root.optJSONObject(target)
+            ?: root.keys().asSequence()
+                .firstOrNull { it.lowercase() == target }
+                ?.let { root.optJSONObject(it) }
+            ?: return null
         val w = obj.optDouble("widthMm", Double.NaN).takeIf { !it.isNaN() && it > 25.0 }?.toFloat()
         val h = obj.optDouble("heightMm", Double.NaN).takeIf { !it.isNaN() && it > 50.0 }?.toFloat()
         DeviceCatalogEntry(

@@ -217,6 +217,12 @@ object Phase2Checker {
                 rt["dirty_libs"]?.takeIf { it.isNotBlank() },
                 isoRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
             ).joinToString(",")
+            val dirtyLibEntries = dirtyLibs.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val dirtyLibNames = dirtyLibEntries.map { e ->
+                e.removePrefix("iso:").substringBefore(":").substringAfterLast("/")
+            }
+            val benignLinkerCow = dirtyKb in 1..4 && dirtyLibEntries.isNotEmpty() && dirtyLibNames.all { it == "linker64" }
+            val effectiveDirtyKb = if (benignLinkerCow) 0 else dirtyKb
             val badThreads = listOfNotNull(
                 rt["bad_threads"]?.takeIf { it.isNotBlank() },
                 isoRt["bad_threads"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
@@ -268,7 +274,7 @@ object Phase2Checker {
                             )
                         )
                     }
-                    dirtyKb > 0 -> {
+                    effectiveDirtyKb > 0 -> {
                         penalty += 34
                         items.add(
                             CheckItem(
@@ -307,7 +313,7 @@ object Phase2Checker {
                                 "Memory, Hooks & Threads",
                                 CheckStatus.OK,
                                 "Clean",
-                                "No Zygisk/Vector/Frida tokens, dirty code pages, bad threads, fd leaks, or TracerPid (smaps=$smapsOk, anon_rx=$anonRx, del_so=$delSo, iso=${isoBundle != null})."
+                                "No Zygisk/Vector/Frida tokens, dirty code pages, bad threads, fd leaks, or TracerPid (smaps=$smapsOk, anon_rx=$anonRx, del_so=$delSo, iso=${isoBundle != null})${if (benignLinkerCow) " · linker64 4kB COW ignored (OEM linker)" else ""}."
                             )
                         )
                     }
