@@ -417,7 +417,7 @@ object Phase1Checker {
         }.getOrDefault("")
         val a11ySpoof = a11yLive > 0 && a11ySetting.isBlank()
         val imeBlank = imeLive > 0 && (imeSetting.isBlank() || defaultImeSetting.isBlank())
-        val imeSpoofLegacy = imeBlank && Build.VERSION.SDK_INT <= 35
+        val imeSpoofLegacy = imeBlank && Build.VERSION.SDK_INT <= 34
         when {
             a11ySpoof || imeSpoofLegacy -> {
                 penalty += if (a11ySpoof && imeSpoofLegacy) 34 else if (a11ySpoof) 20 else 22
@@ -440,7 +440,7 @@ object Phase1Checker {
                         "Settings Integrity",
                         CheckStatus.INFO,
                         "Restricted",
-                        "IME Settings.Secure returned blank while live IME count=$imeLive (restricted on Android 16+ / HyperOS 4; info only)."
+                        "IME Settings.Secure returned blank while live IME count=$imeLive (restricted on Android 15+ / some OEM ROMs; info only)."
                     )
                 )
             }
