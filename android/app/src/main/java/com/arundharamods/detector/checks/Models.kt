@@ -10,6 +10,10 @@ enum class DesignStyle(val label: String, val desc: String) {
     MATERIAL("Material You", "Uses Android 12+ wallpaper colors automatically — or tap a preset swatch to override.")
 }
 
+enum class ScanLoadingStyle(val label: String, val desc: String) {
+    HEXDUMP("Hex Inspector", "Streaming hex + ASCII memory dump with active stage highlighted, live telemetry and ✓ ● ○ stage marks.")
+}
+
 enum class PalettePreset(
     val displayName: String,
     val c1: Long,
