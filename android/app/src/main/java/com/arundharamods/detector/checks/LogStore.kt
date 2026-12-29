@@ -22,13 +22,13 @@ data class LogSummary(
 )
 
 /**
- * Rolling FIFO diagnostic log store (strictly capped at MAX_LOGS = 30).
+ * Rolling FIFO diagnostic log store (strictly capped at MAX_LOGS = 4).
  * When entry #31 is recorded, entry #1 is deleted automatically so local storage stays bounded.
  * Supports plain-text export (SAF / Share Sheet) and optional HTTPS server POST relay.
  * Never embeds any GitHub write token inside the public APK.
  */
 object LogStore {
-    const val MAX_LOGS = 30
+    const val MAX_LOGS = 4
     private const val FILE_NAME = "diagnostic_logs_fifo.json"
     private const val PREFS_NAME = "arundhara_prefs"
     private const val KEY_SEQ = "log_seq_counter"
@@ -185,7 +185,7 @@ object LogStore {
         sb.appendLine("  Device      : ${Build.BRAND} ${Build.MODEL} (${Build.DEVICE})")
         sb.appendLine("  Android     : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Patch ${Build.VERSION.SECURITY_PATCH}")
         sb.appendLine("  SoC / HW    : ${Phase3Attestation.detectedSocLabel()} / ${Build.HARDWARE} · MTK=${Phase3Attestation.isMediaTekDevice()}")
-        sb.appendLine("  Retention   : ${arr.length()} / $MAX_LOGS active logs (FIFO — #31 auto-deletes #1)")
+        sb.appendLine("  Retention   : ${arr.length()} / $MAX_LOGS active logs (FIFO — #${MAX_LOGS + 1} auto-deletes #1)")
         sb.appendLine("  Pruned      : ${prunedCount(context)} older entr${if (prunedCount(context) == 1) "y" else "ies"} evicted")
         sb.appendLine("  Exported    : ${utcIso(Date())}")
         sb.appendLine("==============================================")

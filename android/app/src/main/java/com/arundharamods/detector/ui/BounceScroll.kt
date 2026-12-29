@@ -47,6 +47,14 @@ class BounceScrollState internal constructor() : ScrollableState {
     private var offset by mutableFloatStateOf(0f)
 
     internal val value: Float get() = offset
+
+    /**
+     * Current vertical scroll offset in pixels (0f at the top). Backed by
+     * snapshot state, so reading it from a snapshotFlow/composition tracks
+     * scroll movement without extra bookkeeping.
+     */
+    val scrollOffset: Float get() = offset
+
     internal var maxValue: Float = 0f
         private set
 

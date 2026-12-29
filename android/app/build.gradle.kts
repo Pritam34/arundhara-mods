@@ -13,6 +13,13 @@ val keystoreProps = Properties().apply {
     }
 }
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+
 android {
     namespace = "com.arundharamods.detector"
     compileSdk = 35
@@ -22,8 +29,11 @@ android {
         applicationId = "com.arundharamods.detector"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.2.2"
+        versionCode = 24
+        versionName = "1.2.3"
+
+        buildConfigField("String", "PLAY_CLOUD_PROJECT", "\"${localProps.getProperty("PLAY_CLOUD_PROJECT", "")}\"")
+        buildConfigField("String", "PLAY_VERIFY_URL", "\"${localProps.getProperty("PLAY_VERIFY_URL", "")}\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -73,6 +83,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
         aidl = false
     }
     externalNativeBuild {
@@ -98,4 +109,5 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.android.play:integrity:1.4.0")
 }

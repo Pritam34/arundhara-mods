@@ -15,12 +15,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,6 +54,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -64,12 +79,15 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -77,8 +95,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.lifecycle.Lifecycle
@@ -105,20 +127,27 @@ import com.arundharamods.detector.checks.Phase2Checker
 import com.arundharamods.detector.checks.Phase3Attestation
 import com.arundharamods.detector.checks.PhaseResult
 import com.arundharamods.detector.checks.PhaseState
+import com.arundharamods.detector.checks.PlayIntegrityApi
+import com.arundharamods.detector.checks.PlayIntegrityResult
 import com.arundharamods.detector.checks.UpdateChecker
 import com.arundharamods.detector.checks.UpdateState
 import com.arundharamods.detector.ui.AppColors
+import com.arundharamods.detector.ui.AppTab
 import com.arundharamods.detector.ui.BearDuoPeek
+import com.arundharamods.detector.ui.BottomNavDock
+import com.arundharamods.detector.ui.CursorSwarmOverlay
 import com.arundharamods.detector.ui.bounceVerticalScroll
 import com.arundharamods.detector.ui.rememberBounceScrollState
 import com.arundharamods.detector.ui.DeviceSpecCard
 import com.arundharamods.detector.ui.DiagnosticLogsCard
 import com.arundharamods.detector.ui.GlassAmbientBackdrop
 import com.arundharamods.detector.ui.PhiTokens
+import com.arundharamods.detector.ui.PlayIntegrityTabContent
 import com.arundharamods.detector.ui.ScanLoadingOverlay
 import com.arundharamods.detector.ui.WelcomeIntroOverlay
 import com.arundharamods.detector.ui.appAccentSurface
 import com.arundharamods.detector.ui.appCardSurface
+import com.arundharamods.detector.ui.onAccent
 import com.arundharamods.detector.ui.rememberAppColors
 import com.arundharamods.detector.ui.themedSwitchColors
 import kotlinx.coroutines.Dispatchers
@@ -135,9 +164,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private fun onAccent(accent: Color): Color =
-    if (accent.luminance() > 0.45f) Color(0xFF110D10) else Color(0xFFFDF8FA)
 
 private data class TierSpec(
     val id: Int,
@@ -162,8 +188,8 @@ fun ArundharaModsApp() {
     val systemDark = isSystemInDarkTheme()
     var design by remember {
         mutableStateOf(
-            runCatching { DesignStyle.valueOf(prefs.getString("design_style", DesignStyle.CALM.name).orEmpty()) }
-                .getOrDefault(DesignStyle.CALM)
+            runCatching { DesignStyle.valueOf(prefs.getString("design_style", DesignStyle.HYPEROS.name).orEmpty()) }
+                .getOrDefault(DesignStyle.HYPEROS)
         )
     }
     var palette by remember {
@@ -189,6 +215,8 @@ fun ArundharaModsApp() {
     var showPhiOverlay by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showIntro by remember { mutableStateOf(true) }
+    var activeTabName by rememberSaveable { mutableStateOf(AppTab.HOME.name) }
+    val activeTab = AppTab.entries.firstOrNull { it.name == activeTabName } ?: AppTab.HOME
     var introPlayId by remember { mutableIntStateOf(0) }
     var outroProgress by remember { mutableFloatStateOf(0f) }
     val wasStopped = remember { BooleanArray(1) }
@@ -365,6 +393,27 @@ fun ArundharaModsApp() {
     var activeScanLabel by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Easy, 2 = Moderate, 3 = Advanced
     var customPhoto by remember { mutableStateOf<Bitmap?>(null) }
+    var swarmTrigger by remember { mutableIntStateOf(0) }
+    var swarmActive by remember { mutableStateOf(false) }
+    var swarmModeLabel by remember { mutableStateOf("PLAY INTEGRITY") }
+    var swarmStep by remember { mutableIntStateOf(99) }
+    var swarmTypingFrac by remember { mutableFloatStateOf(1f) }
+    val swarmTargetRects = remember { mutableStateMapOf<String, Rect>() }
+    var isCheckingIntegrity by remember { mutableStateOf(false) }
+    // Keep Online Play Integrity backend wired in code; default to Offline until Play Console release.
+    var isPlayOfflineMode by remember { mutableStateOf(true) }
+    var playCloudProject by remember {
+        mutableStateOf(prefs.getString("play_cloud_project", "").orEmpty().ifBlank { BuildConfig.PLAY_CLOUD_PROJECT })
+    }
+    var playVerifyUrl by remember {
+        mutableStateOf(prefs.getString("play_verify_url", "").orEmpty().ifBlank { BuildConfig.PLAY_VERIFY_URL })
+    }
+    var playIntegrityResult by remember {
+        mutableStateOf(
+            if (isPlayOfflineMode) PlayIntegrityApi.offlineReadyStatus(context)
+            else PlayIntegrityApi.initialStatus(context, playCloudProject, playVerifyUrl)
+        )
+    }
 
     fun runAllChecks(deep: Boolean = true) {
         if (isScanningAll) return
@@ -455,13 +504,37 @@ fun ArundharaModsApp() {
         }
     }
 
+    fun runPlayIntegrityCheck() {
+        if (isCheckingIntegrity || isScanningAll) return
+        isCheckingIntegrity = true
+
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                if (isPlayOfflineMode) {
+                    PlayIntegrityApi.checkOffline(context)
+                } else {
+                    PlayIntegrityApi.check(context, playCloudProject, playVerifyUrl)
+                }
+            }
+            playIntegrityResult = res
+            isCheckingIntegrity = false
+            delay(120)
+            if (activeTab == AppTab.INTEGRITY) {
+                swarmStep = 1
+                swarmTypingFrac = 0f
+                swarmModeLabel = "PLAY INTEGRITY"
+                swarmTrigger++
+                swarmActive = true
+            }
+        }
+    }
+
     val scanOverlayActive = isScanningAll && isDeepScanning && !showIntro
     LaunchedEffect(scanOverlayActive) {
         if (scanOverlayActive) {
             scanOverlayVisible = true
         } else if (scanOverlayVisible) {
-            // Real scan is already at 100%: let the completion beat play, then
-            // run the mirrored outro as results settle in behind the overlay.
+            // Home uses its own Hex Inspector only; no CursorSwarm on Home.
             delay(520)
             scanOverlayVisible = false
         }
@@ -539,6 +612,27 @@ fun ArundharaModsApp() {
         else -> BearMood.WARN
     }
 
+    val homeScrollState = rememberBounceScrollState()
+    val integrityScrollState = rememberBounceScrollState()
+    var dockVisible by remember { mutableStateOf(true) }
+    val activeScrollState = if (activeTab == AppTab.HOME) homeScrollState else integrityScrollState
+    LaunchedEffect(activeTab, activeScrollState) {
+        // Each tab has its own scroll state; reset the dock to visible when
+        // switching tabs, then track the active tab's scroll direction.
+        dockVisible = true
+        var lastOffset = activeScrollState.scrollOffset
+        snapshotFlow { activeScrollState.scrollOffset }.collect { offset ->
+            val delta = offset - lastOffset
+            when {
+                // At the top, or the moment the user scrolls up: show dock instantly.
+                offset <= 0f || delta < 0f -> dockVisible = true
+                // Scrolling down: auto-hide dock.
+                delta > 0f -> dockVisible = false
+            }
+            lastOffset = offset
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -558,142 +652,236 @@ fun ArundharaModsApp() {
                 .navigationBarsPadding()
         ) {
             val isTablet = maxWidth >= 680.dp
-            val scrollState = rememberBounceScrollState()
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .bounceVerticalScroll(scrollState)
-                    .padding(horizontal = PhiTokens.s4, vertical = PhiTokens.s3),
-                verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)
-            ) {
-                // Minimal Top Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            val viewportH = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val pagerState = rememberPagerState(
+                initialPage = activeTab.ordinal,
+                pageCount = { AppTab.entries.size }
+            )
+            LaunchedEffect(pagerState.currentPage) {
+                val target = AppTab.entries.getOrElse(pagerState.currentPage) { AppTab.HOME }
+                if (target != activeTab) {
+                    swarmActive = false
+                    swarmStep = 99
+                    swarmTypingFrac = 1f
+                    activeTabName = target.name
+                }
+                dockVisible = true
+            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { pageIdx ->
+                val currentTab = AppTab.entries[pageIdx]
+                val pageOffset = ((pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction)
+                val absOff = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            // iOS push depth: incoming/outgoing page scales subtly & fades smoothly
+                            val sc = 1f - 0.04f * absOff
+                            scaleX = sc
+                            scaleY = sc
+                            alpha = 1f - 0.18f * absOff
+                        }
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Arundhara",
-                            color = colors.text,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.2).sp
-                        )
-                        Text(
-                            text = "MODS",
-                            color = colors.seed,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.1.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(colors.seed.copy(alpha = 0.14f))
-                                .border(1.dp, colors.seed.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-
-                    Box(
+                when (currentTab) {
+                AppTab.HOME -> {
+                    Column(
                         modifier = Modifier
-                            .size(36.dp)
-                            .appCardSurface(colors = colors, shape = RoundedCornerShape(10.dp))
-                            .clickable { showSettings = true },
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .bounceVerticalScroll(homeScrollState)
+                            .padding(horizontal = PhiTokens.s4, vertical = PhiTokens.s3),
+                        verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_settings),
-                            contentDescription = "Settings",
-                            colorFilter = ColorFilter.tint(colors.muted),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+                        AppTopBar(colors = colors, onOpenSettings = { showSettings = true })
 
-                // Compact Device Header Strip
-                DeviceSpecCard(
-                    colors = colors,
-                    githubRepo = githubRepo,
-                    customBitmap = customPhoto,
-                    onPickPhoto = {
-                        suppressResumeIntro[0] = true
-                        photoPicker.launch("image/*")
-                    }
-                )
-
-                val summaryBlock: @Composable () -> Unit = {
-                    OverallSummaryCard(
-                        score = overallScore,
-                        isScanning = isScanningAll,
-                        isIdle = completedList.isEmpty() && !isScanningAll,
-                        isDeepScanning = isDeepScanning,
-                        deepProgress = deepProgress,
-                        lastDeepSummary = lastDeepSummary,
-                        activeScanLabel = activeScanLabel,
-                        completedCount = completedList.size,
-                        mood = mood,
-                        showMascot = showMascot,
-                        colors = colors,
-                        onRescan = { runAllChecks(deep = true) }
-                    )
-                }
-
-                val categoriesBlock: @Composable () -> Unit = {
-                    Column(verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)) {
-                        FlaggedFindingsCard(
-                            results = results,
-                            visible = !isScanningAll,
-                            colors = colors
-                        )
-                        // Difficulty filter / progress pills (All · Easy · Moderate · Advanced)
-                        CategoryFilterBar(
-                            selected = selectedFilter,
-                            states = states,
-                            results = results,
+                        // Compact Device Header Strip
+                        DeviceSpecCard(
                             colors = colors,
-                            onSelect = { selectedFilter = it }
+                            githubRepo = githubRepo,
+                            customBitmap = customPhoto,
+                            onPickPhoto = {
+                                suppressResumeIntro[0] = true
+                                photoPicker.launch("image/*")
+                            }
                         )
 
-                        val visibleTiers = if (selectedFilter == 0) TIERS else TIERS.filter { it.id == selectedFilter }
-                        visibleTiers.forEach { spec ->
-                            val st = states[spec.id] ?: PhaseState.IDLE
-                            val res = results[spec.id]
-                            val isOpen = if (selectedFilter == spec.id) true else (expandedCats[spec.id] == true)
-                            CategoryCard(
-                                spec = spec,
-                                state = st,
-                                result = res,
-                                expanded = isOpen,
+                        val summaryBlock: @Composable () -> Unit = {
+                            OverallSummaryCard(
+                                score = overallScore,
+                                isScanning = isScanningAll,
+                                isIdle = completedList.isEmpty() && !isScanningAll,
+                                isDeepScanning = isDeepScanning,
+                                deepProgress = deepProgress,
+                                lastDeepSummary = lastDeepSummary,
+                                activeScanLabel = activeScanLabel,
+                                completedCount = completedList.size,
+                                mood = mood,
+                                showMascot = showMascot,
                                 colors = colors,
-                                onToggle = {
-                                    if (selectedFilter == 0 && res != null) {
-                                        expandedCats[spec.id] = !(expandedCats[spec.id] == true)
-                                    }
-                                }
+                                onRescan = { runAllChecks(deep = true) }
                             )
                         }
+
+                        val categoriesBlock: @Composable () -> Unit = {
+                            Column(verticalArrangement = Arrangement.spacedBy(PhiTokens.s3)) {
+                                var findingsTopPx by remember { mutableFloatStateOf(0f) }
+                                var findingsBotPx by remember { mutableFloatStateOf(viewportH) }
+                                val fEnter = (1f - ((findingsTopPx - viewportH * 0.58f) / (viewportH * 0.42f)).coerceIn(0f, 1f))
+                                val fExit = ((findingsBotPx - viewportH * 0.06f) / (viewportH * 0.20f)).coerceIn(0f, 1f)
+                                FlaggedFindingsCard(
+                                    results = results,
+                                    visible = !isScanningAll,
+                                    colors = colors,
+                                    modifier = Modifier
+                                        .onGloballyPositioned {
+                                            val b = it.boundsInRoot()
+                                            findingsTopPx = b.top
+                                            findingsBotPx = b.bottom
+                                        }
+                                        .graphicsLayer {
+                                            val focus = kotlin.math.min(fEnter, fExit)
+                                            val sc = 0.86f + 0.14f * focus
+                                            scaleX = sc
+                                            scaleY = sc
+                                            cameraDistance = 14f * density
+                                            rotationX = (1f - fEnter) * -9f + (1f - fExit) * 7f
+                                            translationY = (1f - fEnter) * 42f - (1f - fExit) * 18f
+                                            alpha = 0.35f + 0.65f * focus
+                                        }
+                                )
+                                // Difficulty filter / progress pills (All · Easy · Moderate · Advanced)
+                                CategoryFilterBar(
+                                    selected = selectedFilter,
+                                    states = states,
+                                    results = results,
+                                    colors = colors,
+                                    onSelect = { selectedFilter = it }
+                                )
+
+                                val visibleTiers = if (selectedFilter == 0) TIERS else TIERS.filter { it.id == selectedFilter }
+                                visibleTiers.forEach { spec ->
+                                    val st = states[spec.id] ?: PhaseState.IDLE
+                                    val res = results[spec.id]
+                                    val isOpen = if (selectedFilter == spec.id) true else (expandedCats[spec.id] == true)
+                                    var cardTopPx by remember { mutableFloatStateOf(0f) }
+                                    var cardBotPx by remember { mutableFloatStateOf(viewportH) }
+                                    val enterFrac = (1f - ((cardTopPx - viewportH * 0.60f) / (viewportH * 0.40f)).coerceIn(0f, 1f))
+                                    val exitFrac = ((cardBotPx - viewportH * 0.06f) / (viewportH * 0.20f)).coerceIn(0f, 1f)
+                                    CategoryCard(
+                                        spec = spec,
+                                        state = st,
+                                        result = res,
+                                        expanded = isOpen,
+                                        colors = colors,
+                                        modifier = Modifier
+                                            .onGloballyPositioned {
+                                                val b = it.boundsInRoot()
+                                                cardTopPx = b.top
+                                                cardBotPx = b.bottom
+                                            }
+                                            .graphicsLayer {
+                                                val focus = kotlin.math.min(enterFrac, exitFrac)
+                                                val sc = 0.84f + 0.16f * focus
+                                                scaleX = sc
+                                                scaleY = sc
+                                                cameraDistance = 14f * density
+                                                rotationX = (1f - enterFrac) * -10f + (1f - exitFrac) * 8f
+                                                translationY = (1f - enterFrac) * 48f - (1f - exitFrac) * 20f
+                                                alpha = 0.35f + 0.65f * focus
+                                            },
+                                        onToggle = {
+                                            if (selectedFilter == 0 && res != null) {
+                                                expandedCats[spec.id] = !(expandedCats[spec.id] == true)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isTablet) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(PhiTokens.s4),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(Modifier.weight(0.95f)) { summaryBlock() }
+                                Box(Modifier.weight(1.25f)) { categoriesBlock() }
+                            }
+                        } else {
+                            summaryBlock()
+                            categoriesBlock()
+                        }
+
+                        // Clearance so the last cards can scroll above the floating dock.
+                        Spacer(Modifier.height(92.dp))
                     }
                 }
-
-                if (isTablet) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(PhiTokens.s4),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Box(Modifier.weight(0.95f)) { summaryBlock() }
-                        Box(Modifier.weight(1.25f)) { categoriesBlock() }
-                    }
-                } else {
-                    summaryBlock()
-                    categoriesBlock()
+                AppTab.INTEGRITY -> {
+                    PlayIntegrityTabContent(
+                        result = playIntegrityResult,
+                        isScanning = isCheckingIntegrity,
+                        isOfflineMode = isPlayOfflineMode,
+                        onOfflineModeChange = { offline ->
+                            if (isPlayOfflineMode != offline) {
+                                isPlayOfflineMode = offline
+                                playIntegrityResult = if (offline) {
+                                    PlayIntegrityApi.offlineReadyStatus(context)
+                                } else {
+                                    PlayIntegrityApi.initialStatus(context, playCloudProject, playVerifyUrl)
+                                }
+                            }
+                        },
+                        swarmStep = swarmStep,
+                        typingFraction = swarmTypingFrac,
+                        onTargetBounds = { key, rect -> swarmTargetRects[key] = rect },
+                        cloudProject = playCloudProject,
+                        verifyUrl = playVerifyUrl,
+                        onCloudProjectChange = {
+                            playCloudProject = it
+                            prefs.edit().putString("play_cloud_project", it).apply()
+                        },
+                        onVerifyUrlChange = {
+                            playVerifyUrl = it
+                            prefs.edit().putString("play_verify_url", it).apply()
+                        },
+                        colors = colors,
+                        onCheckIntegrity = { runPlayIntegrityCheck() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .bounceVerticalScroll(integrityScrollState)
+                            .padding(horizontal = PhiTokens.s4, vertical = PhiTokens.s3),
+                        header = { AppTopBar(colors = colors, onOpenSettings = { showSettings = true }) }
+                    )
                 }
+                }
+                }
+            }
 
-                Spacer(Modifier.height(PhiTokens.s4))
+            if (!showIntro) {
+                BottomNavDock(
+                    selectedTab = activeTab,
+                    onSelect = { tab ->
+                        if (tab != activeTab) {
+                            swarmActive = false
+                            swarmStep = 99
+                            swarmTypingFrac = 1f
+                        }
+                        dockVisible = true
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                page = tab.ordinal,
+                                animationSpec = tween(durationMillis = 240)
+                            )
+                        }
+                    },
+                    visible = dockVisible,
+                    colors = colors,
+                    pagerFraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
 
@@ -772,7 +960,6 @@ fun ArundharaModsApp() {
                                 }
                             }
                         }
-                        Text(text = design.desc, color = colors.muted, fontSize = 11.5.sp)
 
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             PalettePreset.entries.forEach { p ->
@@ -857,7 +1044,6 @@ fun ArundharaModsApp() {
                             showMascot = it
                             prefs.edit().putBoolean("show_mascot", it).apply()
                         }
-                        SettingSwitchRow("Golden Ratio (φ) Grid", showPhiOverlay, colors) { showPhiOverlay = it }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -892,25 +1078,6 @@ fun ArundharaModsApp() {
                                 }
                             }
                         }
-                    }
-
-                    SettingsGroup(title = "ATTESTATION SERVER", colors = colors) {
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = {
-                                serverUrl = it
-                                prefs.edit().putString("server_url", it).apply()
-                            },
-                            label = { Text("Advanced Backend URL (optional HTTPS)") },
-                            singleLine = true,
-                            colors = fieldColors,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            "Google Root SPKI pinning and live CRL run automatically without a custom server.",
-                            color = colors.muted,
-                            fontSize = 11.sp
-                        )
                     }
 
                     SettingsGroup(
@@ -1288,11 +1455,72 @@ fun ArundharaModsApp() {
             )
         }
 
+        if (activeTab == AppTab.INTEGRITY && swarmActive) {
+            CursorSwarmOverlay(
+                playTrigger = swarmTrigger,
+                modeLabel = swarmModeLabel,
+                targetRects = swarmTargetRects,
+                colors = colors,
+                onStepChange = { swarmStep = it },
+                onTypingFraction = { swarmTypingFrac = it },
+                onFinished = { swarmActive = false }
+            )
+        }
+
         ScanLoadingOverlay(
             visible = scanOverlayVisible,
             colors = colors,
             progress = deepProgress
         )
+    }
+}
+
+@Composable
+private fun AppTopBar(colors: AppColors, onOpenSettings: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Arundhara",
+                color = colors.text,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp
+            )
+            Text(
+                text = "MODS",
+                color = colors.seed,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.1.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(colors.seed.copy(alpha = 0.14f))
+                    .border(1.dp, colors.seed.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .appCardSurface(colors = colors, shape = RoundedCornerShape(10.dp))
+                .clickable { onOpenSettings() },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_settings),
+                contentDescription = "Settings",
+                colorFilter = ColorFilter.tint(colors.muted),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -1579,7 +1807,8 @@ private data class FlaggedFinding(
 private fun FlaggedFindingsCard(
     results: Map<Int, PhaseResult>,
     visible: Boolean,
-    colors: AppColors
+    colors: AppColors,
+    modifier: Modifier = Modifier
 ) {
     if (!visible) return
     val findings = remember(results) {
@@ -1612,7 +1841,7 @@ private fun FlaggedFindingsCard(
 
     val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .appCardSurface(
                 colors = colors,
@@ -1763,11 +1992,12 @@ private fun CategoryFilterBar(
     states: Map<Int, PhaseState>,
     results: Map<Int, PhaseResult>,
     colors: AppColors,
-    onSelect: (Int) -> Unit
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(11.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .appCardSurface(colors = colors, shape = shape)
             .padding(3.dp),
@@ -1829,8 +2059,10 @@ private fun CategoryCard(
     result: PhaseResult?,
     expanded: Boolean,
     colors: AppColors,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     val hasErr = result?.items?.any { it.status == CheckStatus.ERROR } == true
     val badgeColor = when {
         state == PhaseState.SCANNING -> colors.seed
@@ -1849,7 +2081,7 @@ private fun CategoryCard(
 
     val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .appCardSurface(
                 colors = colors,
@@ -1860,7 +2092,10 @@ private fun CategoryCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = result != null, onClick = onToggle)
+                .clickable(enabled = result != null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                }
                 .padding(horizontal = 16.dp, vertical = 13.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -1900,7 +2135,11 @@ private fun CategoryCard(
             }
         }
 
-        if (expanded && result != null) {
+        AnimatedVisibility(
+            visible = expanded && result != null,
+            enter = expandVertically(spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 result?.items?.forEach { item ->
                     val flagged = item.status == CheckStatus.ERROR || item.status == CheckStatus.WARN
@@ -1931,7 +2170,10 @@ private fun CategoryCard(
                                         .border(1.dp, statusCol.copy(alpha = 0.42f), rowShape)
                                 } else Modifier
                             )
-                            .clickable { itemOpen = !itemOpen }
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                itemOpen = !itemOpen
+                            }
                             .padding(horizontal = if (flagged) 8.dp else 16.dp, vertical = if (flagged) 7.dp else 10.dp)
                     ) {
                         Row(
@@ -1986,7 +2228,11 @@ private fun CategoryCard(
                                 Text(if (itemOpen) "−" else "+", color = colors.muted, fontSize = 12.sp)
                             }
                         }
-                        if (itemOpen) {
+                        AnimatedVisibility(
+                            visible = itemOpen,
+                            enter = expandVertically(spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+                        ) {
                             Text(
                                 text = item.detail,
                                 color = if (flagged) colors.text.copy(alpha = 0.78f) else colors.muted,

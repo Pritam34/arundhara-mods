@@ -110,7 +110,7 @@ fun DiagnosticLogsCard(
             text = if (prunedCount > 0) {
                 "Rolling FIFO queue keeps the last ${LogStore.MAX_LOGS} active logs ($prunedCount oldest auto-deleted)."
             } else {
-                "Rolling FIFO queue keeps the last ${LogStore.MAX_LOGS} active logs. Saving #31 deletes #1 automatically."
+                "Rolling FIFO queue keeps the last ${LogStore.MAX_LOGS} active logs. Saving #${LogStore.MAX_LOGS + 1} deletes #1 automatically."
             },
             color = colors.muted,
             fontSize = 11.sp,
@@ -228,69 +228,7 @@ fun DiagnosticLogsCard(
             }
         }
 
-        // Optional server-based HTTPS upload relay (safe — NO GitHub write token in APK)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.surfaceSolid)
-                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                "OPTIONAL SERVER SYNC (FIFO 30)",
-                color = colors.text,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            OutlinedTextField(
-                value = logServerUrl,
-                onValueChange = onLogServerUrlChange,
-                label = { Text("Log Server URL (HTTPS POST)") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Auto-POST after each scan", color = colors.muted, fontSize = 11.5.sp)
-                Switch(checked = autoUploadLogs, onCheckedChange = onAutoUploadChange, colors = themedSwitchColors(colors))
-            }
-            Text(
-                text = "Posts JSON with maxLogs=30 to your own HTTPS relay/backend. No GitHub write token is stored inside this public APK.",
-                color = colors.muted,
-                fontSize = 10.5.sp,
-                lineHeight = 14.sp
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.surfaceSoft)
-                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                    .clickable(enabled = logServerUrl.isNotBlank() && logCount > 0, onClick = onUploadLatest)
-                    .padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "Upload Latest Log",
-                    color = if (logServerUrl.isNotBlank() && logCount > 0) colors.text else colors.muted,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            if (!uploadStatus.isNullOrBlank()) {
-                Text(
-                    text = uploadStatus,
-                    color = if (uploadError) colors.warn else colors.pass,
-                    fontSize = 11.sp
-                )
-            }
-        }
+        // Optional server-based HTTPS upload relay stays wired in backend; hidden from Settings UI.
     }
 
     if (showPreview) {

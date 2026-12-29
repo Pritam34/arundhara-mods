@@ -34,6 +34,10 @@ object PhiTokens {
     val s6 = 44.dp
 }
 
+/** Contrasting foreground color for content drawn on the accent [accent] fill. */
+fun onAccent(accent: Color): Color =
+    if (accent.luminance() > 0.45f) Color(0xFF110D10) else Color(0xFFFDF8FA)
+
 data class AppColors(
     val bg: Color,
     val surface: Color,
@@ -95,93 +99,54 @@ fun Modifier.appCardSurface(
                 val outline = shape.createOutline(size, layoutDirection, this)
                 val w = size.width
                 val h = size.height
-                val cool = lerp(colors.seed2, Color(0xFF5478FF), 0.72f)
                 val topSheen = if (dark) {
-                    lerp(Color.White, colors.seed, 0.24f).copy(alpha = 0.34f)
+                    lerp(colors.surfaceSolid, Color.White, 0.14f).copy(alpha = 0.62f)
                 } else {
-                    Color.White.copy(alpha = 0.56f)
+                    Color.White.copy(alpha = 0.72f)
                 }
                 val baseFill = Brush.verticalGradient(
                     0f to topSheen,
-                    0.38f to colors.surface,
-                    1f to colors.surface,
+                    0.32f to colors.surface,
+                    1f to colors.surface.copy(alpha = (colors.surface.alpha * 0.92f)),
                     startY = 0f,
                     endY = h
                 )
                 val seedRefraction = Brush.radialGradient(
                     colors = listOf(
-                        colors.seed.copy(alpha = if (dark) 0.30f else 0.26f),
-                        colors.seed.copy(alpha = if (dark) 0.10f else 0.08f),
+                        colors.seed.copy(alpha = if (dark) 0.16f else 0.12f),
                         Color.Transparent
                     ),
-                    center = Offset(w * 0.06f, 0f),
-                    radius = w * 0.98f
-                )
-                val coolRefraction = Brush.radialGradient(
-                    colors = listOf(
-                        cool.copy(alpha = if (dark) 0.22f else 0.20f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.98f, h * 0.06f),
-                    radius = w * 0.85f
+                    center = Offset(w * 0.10f, 0f),
+                    radius = w * 0.92f
                 )
                 val seed2Refraction = Brush.radialGradient(
                     colors = listOf(
-                        colors.seed2.copy(alpha = if (dark) 0.24f else 0.20f),
+                        colors.seed2.copy(alpha = if (dark) 0.12f else 0.10f),
                         Color.Transparent
                     ),
-                    center = Offset(w * 0.94f, h * 0.96f),
-                    radius = w * 0.92f
+                    center = Offset(w * 0.92f, h * 0.95f),
+                    radius = w * 0.85f
                 )
                 val topGloss = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.22f else 0.42f),
-                    0.20f to Color.White.copy(alpha = if (dark) 0.05f else 0.12f),
-                    0.42f to Color.Transparent,
+                    0f to Color.White.copy(alpha = if (dark) 0.18f else 0.48f),
+                    0.18f to Color.White.copy(alpha = if (dark) 0.04f else 0.14f),
+                    0.44f to Color.Transparent,
                     startY = 0f,
                     endY = h
                 )
-                val streak = Brush.linearGradient(
-                    0f to Color.Transparent,
-                    0.38f to Color.Transparent,
-                    0.48f to Color.White.copy(alpha = if (dark) 0.07f else 0.16f),
-                    0.58f to Color.Transparent,
-                    1f to Color.Transparent,
-                    start = Offset(0f, 0f),
-                    end = Offset(w, h)
-                )
-                val bottomShade = Brush.verticalGradient(
-                    0.66f to Color.Transparent,
-                    1f to (if (dark) Color.Black.copy(alpha = 0.30f) else colors.seed.copy(alpha = 0.12f)),
-                    startY = 0f,
-                    endY = h
-                )
-                val rim = Brush.linearGradient(
-                    0f to colors.glassEdgeTop,
-                    0.26f to Color.White.copy(alpha = if (dark) 0.42f else 0.62f),
-                    0.58f to borderColor.copy(alpha = 0.50f),
-                    0.84f to colors.seed.copy(alpha = if (dark) 0.45f else 0.34f),
-                    1f to colors.seed.copy(alpha = if (dark) 0.62f else 0.48f),
-                    start = Offset(0f, 0f),
-                    end = Offset(w, h)
-                )
-                val innerRim = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.42f else 0.75f),
-                    0.28f to Color.White.copy(alpha = if (dark) 0.10f else 0.20f),
-                    0.72f to Color.Transparent,
-                    1f to Color.White.copy(alpha = if (dark) 0.10f else 0.16f),
+                val rim = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.42f else 0.92f),
+                    0.38f to Color.White.copy(alpha = if (dark) 0.14f else 0.42f),
+                    1f to colors.seed.copy(alpha = if (dark) 0.28f else 0.24f),
                     startY = 0f,
                     endY = h
                 )
                 onDrawBehind {
                     drawRect(brush = baseFill)
                     drawRect(brush = seedRefraction)
-                    drawRect(brush = coolRefraction)
                     drawRect(brush = seed2Refraction)
                     drawRect(brush = topGloss)
-                    drawRect(brush = streak)
-                    drawRect(brush = bottomShade)
-                    drawOutline(outline, brush = rim, style = Stroke(width = 1.5.dp.toPx()))
-                    drawOutline(outline, brush = innerRim, style = Stroke(width = 0.85.dp.toPx()))
+                    drawOutline(outline, brush = rim, style = Stroke(width = 1.dp.toPx()))
                 }
             }
     } else {
@@ -200,55 +165,38 @@ fun Modifier.appAccentSurface(colors: AppColors, shape: Shape): Modifier {
         return this.clip(shape).background(colors.seed)
     }
     val dark = colors.dark
-    val top = lerp(colors.seed, Color.White, if (dark) 0.32f else 0.38f)
-    val bottom = lerp(colors.seed, Color.Black, if (dark) 0.32f else 0.20f)
+    val top = lerp(colors.seed, Color.White, if (dark) 0.14f else 0.18f)
+    val bottom = lerp(colors.seed, colors.seed2, 0.25f)
     return this
         .clip(shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val w = size.width
             val h = size.height
             val body = Brush.verticalGradient(
                 0f to top,
-                0.44f to colors.seed,
+                0.48f to colors.seed,
                 1f to bottom,
                 startY = 0f,
                 endY = h
             )
             val gloss = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.42f),
-                0.42f to Color.White.copy(alpha = 0.08f),
-                0.52f to Color.Transparent,
+                0f to Color.White.copy(alpha = if (dark) 0.16f else 0.22f),
+                0.36f to Color.White.copy(alpha = 0.04f),
+                0.55f to Color.Transparent,
                 startY = 0f,
                 endY = h
             )
-            val bloom = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.42f), Color.Transparent),
-                center = Offset(w * 0.20f, 0f),
-                radius = w * 0.55f
-            )
-            val streak = Brush.linearGradient(
-                0f to Color.Transparent,
-                0.36f to Color.Transparent,
-                0.48f to Color.White.copy(alpha = 0.22f),
-                0.60f to Color.Transparent,
-                1f to Color.Transparent,
-                start = Offset(0f, 0f),
-                end = Offset(w, h)
-            )
             val rim = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.98f),
-                0.42f to Color.White.copy(alpha = 0.30f),
-                1f to colors.seed.copy(alpha = 0.55f),
+                0f to Color.White.copy(alpha = if (dark) 0.36f else 0.65f),
+                0.50f to Color.White.copy(alpha = 0.12f),
+                1f to colors.seed.copy(alpha = 0.35f),
                 startY = 0f,
                 endY = h
             )
             onDrawBehind {
                 drawRect(brush = body)
-                drawRect(brush = bloom)
                 drawRect(brush = gloss)
-                drawRect(brush = streak)
-                drawOutline(outline, brush = rim, style = Stroke(width = 1.25.dp.toPx()))
+                drawOutline(outline, brush = rim, style = Stroke(width = 1.dp.toPx()))
             }
         }
 }
@@ -375,15 +323,15 @@ fun rememberAppColors(
     } else if (palette == PalettePreset.ROSE) {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF1B1217), seed, 0.22f).copy(alpha = 0.44f)
+                lerp(Color(0xFF1B1217), seed, 0.18f).copy(alpha = 0.52f)
             } else {
-                lerp(Color.White, seed, 0.05f).copy(alpha = 0.32f)
+                lerp(Color.White, seed, 0.04f).copy(alpha = 0.48f)
             }
             surfaceSolid = if (dark) Color(0xFF1E161B) else Color(0xFFFFFAFC)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF2B1D25), seed, 0.22f).copy(alpha = 0.40f)
+                lerp(Color(0xFF2B1D25), seed, 0.18f).copy(alpha = 0.44f)
             } else {
-                lerp(Color.White, seed, 0.08f).copy(alpha = 0.28f)
+                lerp(Color.White, seed, 0.06f).copy(alpha = 0.40f)
             }
             border = Color.White.copy(alpha = if (dark) 0.24f else 0.40f)
             glassTopSheen = if (dark) {
@@ -405,15 +353,15 @@ fun rememberAppColors(
     } else {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF141B24), seed, 0.22f).copy(alpha = 0.44f)
+                lerp(Color(0xFF141B24), seed, 0.18f).copy(alpha = 0.52f)
             } else {
-                lerp(Color.White, seed, 0.05f).copy(alpha = 0.32f)
+                lerp(Color.White, seed, 0.04f).copy(alpha = 0.48f)
             }
             surfaceSolid = if (dark) Color(0xFF181E27) else Color(0xFFFCFDFF)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF232D3C), seed, 0.22f).copy(alpha = 0.40f)
+                lerp(Color(0xFF232D3C), seed, 0.18f).copy(alpha = 0.44f)
             } else {
-                lerp(Color.White, seed, 0.08f).copy(alpha = 0.28f)
+                lerp(Color.White, seed, 0.06f).copy(alpha = 0.40f)
             }
             border = Color.White.copy(alpha = if (dark) 0.24f else 0.40f)
             glassTopSheen = if (dark) {
