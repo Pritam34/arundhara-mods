@@ -153,7 +153,7 @@ private fun IntegrityHeroCard(
     } else fullHeadline
 
     val shape = RoundedCornerShape(colors.cardRadiusDp.dp)
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { onTargetBounds("hero", it.boundsInRoot()) }
@@ -163,10 +163,29 @@ private fun IntegrityHeroCard(
                 scaleY = scale
             }
             .appCardSurface(colors = colors, shape = shape)
-            .padding(horizontal = 20.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(
+            text = "BETA",
+            color = colors.muted,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 14.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.surfaceSoft)
+                .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         Box(
             modifier = Modifier
                 .size(80.dp)
@@ -229,6 +248,7 @@ private fun IntegrityHeroCard(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+        }
         }
     }
 }

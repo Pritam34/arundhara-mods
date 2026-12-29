@@ -29,8 +29,8 @@ android {
         applicationId = "com.arundharamods.detector"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.2.3"
+        versionCode = 25
+        versionName = "1.2.4"
 
         buildConfigField("String", "PLAY_CLOUD_PROJECT", "\"${localProps.getProperty("PLAY_CLOUD_PROJECT", "")}\"")
         buildConfigField("String", "PLAY_VERIFY_URL", "\"${localProps.getProperty("PLAY_VERIFY_URL", "")}\"")

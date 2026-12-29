@@ -100,20 +100,20 @@ fun Modifier.appCardSurface(
                 val w = size.width
                 val h = size.height
                 val topSheen = if (dark) {
-                    lerp(colors.surfaceSolid, Color.White, 0.14f).copy(alpha = 0.62f)
+                    lerp(colors.surface, Color.White, 0.08f)
                 } else {
                     Color.White.copy(alpha = 0.72f)
                 }
                 val baseFill = Brush.verticalGradient(
                     0f to topSheen,
-                    0.32f to colors.surface,
-                    1f to colors.surface.copy(alpha = (colors.surface.alpha * 0.92f)),
+                    0.22f to colors.surface,
+                    1f to colors.surface.copy(alpha = (colors.surface.alpha * (if (dark) 0.94f else 0.92f))),
                     startY = 0f,
                     endY = h
                 )
                 val seedRefraction = Brush.radialGradient(
                     colors = listOf(
-                        colors.seed.copy(alpha = if (dark) 0.16f else 0.12f),
+                        colors.seed.copy(alpha = if (dark) 0.12f else 0.12f),
                         Color.Transparent
                     ),
                     center = Offset(w * 0.10f, 0f),
@@ -121,23 +121,23 @@ fun Modifier.appCardSurface(
                 )
                 val seed2Refraction = Brush.radialGradient(
                     colors = listOf(
-                        colors.seed2.copy(alpha = if (dark) 0.12f else 0.10f),
+                        colors.seed2.copy(alpha = if (dark) 0.08f else 0.10f),
                         Color.Transparent
                     ),
                     center = Offset(w * 0.92f, h * 0.95f),
                     radius = w * 0.85f
                 )
                 val topGloss = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.18f else 0.48f),
-                    0.18f to Color.White.copy(alpha = if (dark) 0.04f else 0.14f),
-                    0.44f to Color.Transparent,
+                    0f to Color.White.copy(alpha = if (dark) 0.09f else 0.48f),
+                    0.12f to Color.White.copy(alpha = if (dark) 0.02f else 0.14f),
+                    0.30f to Color.Transparent,
                     startY = 0f,
                     endY = h
                 )
                 val rim = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.42f else 0.92f),
-                    0.38f to Color.White.copy(alpha = if (dark) 0.14f else 0.42f),
-                    1f to colors.seed.copy(alpha = if (dark) 0.28f else 0.24f),
+                    0f to Color.White.copy(alpha = if (dark) 0.32f else 0.92f),
+                    0.35f to Color.White.copy(alpha = if (dark) 0.12f else 0.42f),
+                    1f to colors.seed.copy(alpha = if (dark) 0.24f else 0.24f),
                     startY = 0f,
                     endY = h
                 )
@@ -323,13 +323,13 @@ fun rememberAppColors(
     } else if (palette == PalettePreset.ROSE) {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF1B1217), seed, 0.18f).copy(alpha = 0.52f)
+                lerp(Color(0xFF140F13), seed, 0.10f).copy(alpha = 0.68f)
             } else {
                 lerp(Color.White, seed, 0.04f).copy(alpha = 0.48f)
             }
-            surfaceSolid = if (dark) Color(0xFF1E161B) else Color(0xFFFFFAFC)
+            surfaceSolid = if (dark) Color(0xFF171216) else Color(0xFFFFFAFC)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF2B1D25), seed, 0.18f).copy(alpha = 0.44f)
+                lerp(Color(0xFF1F171D), seed, 0.12f).copy(alpha = 0.62f)
             } else {
                 lerp(Color.White, seed, 0.06f).copy(alpha = 0.40f)
             }
@@ -353,13 +353,13 @@ fun rememberAppColors(
     } else {
         if (isGlass) {
             surface = if (dark) {
-                lerp(Color(0xFF141B24), seed, 0.18f).copy(alpha = 0.52f)
+                lerp(Color(0xFF10151D), seed, 0.10f).copy(alpha = 0.68f)
             } else {
                 lerp(Color.White, seed, 0.04f).copy(alpha = 0.48f)
             }
-            surfaceSolid = if (dark) Color(0xFF181E27) else Color(0xFFFCFDFF)
+            surfaceSolid = if (dark) Color(0xFF141A23) else Color(0xFFFCFDFF)
             surfaceSoft = if (dark) {
-                lerp(Color(0xFF232D3C), seed, 0.18f).copy(alpha = 0.44f)
+                lerp(Color(0xFF1B2330), seed, 0.12f).copy(alpha = 0.62f)
             } else {
                 lerp(Color.White, seed, 0.06f).copy(alpha = 0.40f)
             }

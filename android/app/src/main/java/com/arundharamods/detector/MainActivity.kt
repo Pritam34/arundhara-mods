@@ -748,7 +748,7 @@ fun ArundharaModsApp() {
                                             cameraDistance = 14f * density
                                             rotationX = (1f - fEnter) * -9f + (1f - fExit) * 7f
                                             translationY = (1f - fEnter) * 42f - (1f - fExit) * 18f
-                                            alpha = 0.35f + 0.65f * focus
+                                            alpha = 0.78f + 0.22f * focus
                                         }
                                 )
                                 // Difficulty filter / progress pills (All · Easy · Moderate · Advanced)
@@ -789,7 +789,7 @@ fun ArundharaModsApp() {
                                                 cameraDistance = 14f * density
                                                 rotationX = (1f - enterFrac) * -10f + (1f - exitFrac) * 8f
                                                 translationY = (1f - enterFrac) * 48f - (1f - exitFrac) * 20f
-                                                alpha = 0.35f + 0.65f * focus
+                                                alpha = 0.78f + 0.22f * focus
                                             },
                                         onToggle = {
                                             if (selectedFilter == 0 && res != null) {

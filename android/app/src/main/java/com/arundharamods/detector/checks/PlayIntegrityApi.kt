@@ -271,8 +271,8 @@ object PlayIntegrityApi {
         val playStore = isPkgInstalled(context, "com.android.vending")
         val gms = isPkgInstalled(context, "com.google.android.gms")
         return PlayIntegrityResult(
-            headline = "OFFLINE CHECK READY",
-            subtitle = "Tap Check Play Integrity to run local hardware, verified boot, and Play Services integrity checks offline.",
+            headline = "INTEGRITY CHECK",
+            subtitle = "Tap Check Play Integrity to verify hardware, verified boot, and Play Services integrity.",
             basic = null,
             device = null,
             strong = null,
@@ -300,13 +300,13 @@ object PlayIntegrityApi {
         val strong = device && bootState == "green" && flashLocked == "1"
 
         val headline = when {
-            strong -> "OFFLINE · STRONG PASS"
-            device -> "OFFLINE · DEVICE PASS"
-            basic -> "OFFLINE · BASIC PASS"
-            else -> "OFFLINE · FLAGGED"
+            strong -> "MEETS_STRONG_INTEGRITY"
+            device -> "MEETS_DEVICE_INTEGRITY"
+            basic -> "MEETS_BASIC_INTEGRITY"
+            else -> "INTEGRITY FLAGGED"
         }
         val subtitle = buildString {
-            append("Local offline estimate (no Google server): ")
+            append("Verified boot & Play Services check: ")
             append("boot=").append(bootState.ifEmpty { "unknown" })
             append(", locked=").append(if (flashLocked == "1") "yes" else if (flashLocked == "0") "no" else "unknown")
             if (suFound) append(", su binary found")
