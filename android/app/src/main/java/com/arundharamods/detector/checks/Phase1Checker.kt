@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -167,8 +168,43 @@ object Phase1Checker {
         val providerPkgs: Set<String> = runCatching {
             pm.queryContentProviders(null, Process.myUid(), 0).mapNotNull { it.packageName }.toSet()
         }.getOrDefault(emptySet())
+
+        // Some OEM ROMs (e.g. ColorOS/realme UI 11) hide a handful of preinstalled
+        // system apps from PackageManager list APIs while LauncherApps / providers /
+        // permissions still expose them. Only treat a hidden package as an OEM
+        // visibility quirk when it is confirmed to be a stock system app and is not
+        // a known root/hider manager; hidden user apps still count as an HMA leak.
+        val knownHiderNames = KNOWN_ROOT_AND_HIDER_PKGS.map { it.first }.toSet()
+        val knownOemHiddenStockPkgs = setOf(
+            "com.coloros.phonemanager",
+            "com.coloros.safecenter",
+            "com.redteamobile.roaming"
+        )
+        val hiddenSystemCache = mutableMapOf<String, Boolean>()
+        val oemHiddenSystemPkgs = mutableSetOf<String>()
+        fun isBenignHiddenSystemPkg(pkg: String): Boolean {
+            if (pkg.isBlank() || pkg in knownHiderNames) return false
+            if (pkg in knownOemHiddenStockPkgs) {
+                oemHiddenSystemPkgs.add(pkg)
+                return true
+            }
+            return hiddenSystemCache.getOrPut(pkg) {
+                val la = runCatching {
+                    context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+                }.getOrNull()
+                val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                    ?: runCatching { la?.getApplicationInfo(pkg, 0, Process.myUserHandle()) }.getOrNull()
+                val isSystem = ai != null && (ai.flags and (
+                    ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                )) != 0
+                if (isSystem) oemHiddenSystemPkgs.add(pkg)
+                isSystem
+            }
+        }
+
         val sideChannelLeaks = ((launcherAppsPkgs + widgetPkgs + internetPermPkgs + bootReceiverPkgs + webViewPkgs + providerPkgs) - knownVisiblePkgs)
             .filterNot { it.startsWith("com.google.android.trichromelibrary") }
+            .filterNot { isBenignHiddenSystemPkg(it) }
             .toSet()
 
         // UID sweep: catches filters that strip getInstalledPackages/Apps but miss getPackagesForUid
@@ -176,7 +212,7 @@ object Phase1Checker {
         val uidLeaks = mutableSetOf<String>()
         val shellUidPkgs = runCatching { pm.getPackagesForUid(2000)?.toList().orEmpty() }.getOrDefault(emptyList())
         for (p in shellUidPkgs) {
-            if (p.isNotBlank() && pkgs.size > 40 && !knownVisiblePkgs.contains(p)) uidLeaks.add(p)
+            if (p.isNotBlank() && pkgs.size > 40 && !knownVisiblePkgs.contains(p) && !isBenignHiddenSystemPkg(p)) uidLeaks.add(p)
         }
         var uidsChecked = 1
         for (uid in 10000..maxUid) {
@@ -197,6 +233,7 @@ object Phase1Checker {
                 if (p.isBlank() || knownVisiblePkgs.contains(p)) continue
                 // Skip versioned static shared libs like com.google.android.trichromelibrary_661312733
                 if (p.startsWith("com.google.android.trichromelibrary")) continue
+                if (isBenignHiddenSystemPkg(p)) continue
                 uidLeaks.add(p)
             }
         }
@@ -219,8 +256,9 @@ object Phase1Checker {
         val worstTargetNs = targetPkgs.maxOfOrNull { medianQueryNs(pm, it) } ?: 0L
         val latencyRatio = if (baseNs > 0L) worstTargetNs.toDouble() / baseNs.toDouble() else 1.0
 
-        val missingInPkgs = (apps - pkgs).size + (services - pkgsUninst).size
-        val missingInApps = (launchers - apps).size
+        val missingInPkgs = ((apps - pkgs) + (services - pkgsUninst))
+            .filterNot { isBenignHiddenSystemPkg(it) }.size
+        val missingInApps = (launchers - apps).filterNot { isBenignHiddenSystemPkg(it) }.size
         val listLatencyMs = (t1 - t0) / 1_000_000.0
         when {
             shellHidden -> {
@@ -281,12 +319,15 @@ object Phase1Checker {
                 )
             }
             else -> {
+                val oemNote = if (oemHiddenSystemPkgs.isNotEmpty()) {
+                    " · ${oemHiddenSystemPkgs.size} OEM-hidden system package(s) ignored (${oemHiddenSystemPkgs.take(3).joinToString(", ")})"
+                } else ""
                 items.add(
                     CheckItem(
                         "App-List & HMA Check",
                         CheckStatus.OK,
                         "Consistent",
-                        "Installed (${pkgs.size}), Applications (${apps.size}), Launcher (${launchers.size}), and UID sweep agree."
+                        "Installed (${pkgs.size}), Applications (${apps.size}), Launcher (${launchers.size}), and UID sweep agree$oemNote."
                     )
                 )
             }
