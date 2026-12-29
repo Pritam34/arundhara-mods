@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -21,6 +22,9 @@ object Phase2Checker {
     ): PhaseResult {
         val items = mutableListOf<CheckItem>()
         var penalty = 0
+        val kp = if (NativeBridge.isLoaded) NativeBridge.parseKv(NativeBridge.probeKernelAndProps()) else emptyMap()
+        val bootTrusted = NativeBridge.isLoaded && bootStateLooksStockLocked(kp)
+        val oemCowContext = oemCowContext(kp, bootTrusted)
 
         if (!NativeBridge.isLoaded) {
             items.add(
@@ -217,7 +221,25 @@ object Phase2Checker {
                 rt["dirty_libs"]?.takeIf { it.isNotBlank() },
                 isoRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
             ).joinToString(",")
-            val benignCowNote = benignOemCowReason(dirtyKb, dirtyLibs)
+            val untrustedDirtyLibs = listOfNotNull(
+                rt["dirty_untrusted_libs"]?.takeIf { it.isNotBlank() },
+                isoRt["dirty_untrusted_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val untrustedExecLibs = listOfNotNull(
+                rt["untrusted_exec_libs"]?.takeIf { it.isNotBlank() },
+                isoRt["untrusted_exec_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).distinct().joinToString(" | ")
+            val masqueradeLibs = listOfNotNull(
+                rt["masquerade_libs"]?.takeIf { it.isNotBlank() },
+                isoRt["masquerade_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).distinct().joinToString(" | ")
+            val benignCowNote = benignOemCowReason(
+                dirtyKb = dirtyKb,
+                dirtyLibs = dirtyLibs,
+                oemContext = oemCowContext,
+                bootTrusted = bootTrusted,
+                untrustedDirtyLibs = untrustedDirtyLibs
+            )
             val effectiveDirtyKb = if (benignCowNote != null) 0 else dirtyKb
             val badThreads = listOfNotNull(
                 rt["bad_threads"]?.takeIf { it.isNotBlank() },
@@ -253,13 +275,16 @@ object Phase2Checker {
                     isoMp["hits"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
                 ).joinToString(",")
                 when {
-                    hits.isNotBlank() || badThreads.isNotBlank() || fdLeaks.isNotBlank() || selinuxBadDomain -> {
+                    hits.isNotBlank() || badThreads.isNotBlank() || fdLeaks.isNotBlank() || selinuxBadDomain ||
+                        untrustedExecLibs.isNotBlank() || masqueradeLibs.isNotBlank() -> {
                         penalty += 48
                         val parts = buildList {
                             if (hits.isNotBlank()) add("maps=[$hits]")
                             if (badThreads.isNotBlank()) add("threads=[$badThreads]")
                             if (fdLeaks.isNotBlank()) add("fd=[$fdLeaks]")
                             if (selinuxBadDomain) add("domain=$selinuxAttr")
+                            if (masqueradeLibs.isNotBlank()) add("masquerade=[$masqueradeLibs]")
+                            if (untrustedExecLibs.isNotBlank()) add("untrusted_so=[$untrustedExecLibs]")
                         }
                         items.add(
                             CheckItem(
@@ -272,12 +297,13 @@ object Phase2Checker {
                     }
                     effectiveDirtyKb > 0 -> {
                         penalty += 34
+                        val pathNote = if (untrustedDirtyLibs.isNotBlank()) " · untrusted mapping path/integrity: $untrustedDirtyLibs" else ""
                         items.add(
                             CheckItem(
                                 "Memory, Hooks & Threads",
                                 CheckStatus.ERROR,
                                 "Dirty Code",
-                                "Executable read-only code pages modified via COW ($dirtyKb kB: $dirtyLibs) — inline hook signature (Zygisk Next/LSPlant/Dobby/Vector)."
+                                "Executable read-only code pages modified via COW ($dirtyKb kB: $dirtyLibs)$pathNote — inline hook signature (Zygisk Next/LSPlant/Dobby/Vector)."
                             )
                         )
                     }
@@ -317,7 +343,6 @@ object Phase2Checker {
             }
 
             // 4. Kernel, SELinux, SuSFS, KSU/FinaSU/UKSU prctl & uname spoof cross-check
-            val kp = NativeBridge.parseKv(NativeBridge.probeKernelAndProps())
             val selinux = kp["selinux"].orEmpty()
             val ktags = kp["kernel_tags"].orEmpty()
             val builderStatus = kp["builder_status"]?.toIntOrNull() ?: 0
@@ -584,7 +609,17 @@ object Phase2Checker {
                 deepRt["dirty_libs"]?.takeIf { it.isNotBlank() },
                 isoDeepRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
             ).joinToString(",")
-            val deepBenignCowNote = benignOemCowReason(deepDirtyKb, deepDirtyLibs)
+            val deepUntrustedDirtyLibs = listOfNotNull(
+                deepRt["dirty_untrusted_libs"]?.takeIf { it.isNotBlank() },
+                isoDeepRt["dirty_untrusted_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
+            ).joinToString(",")
+            val deepBenignCowNote = benignOemCowReason(
+                dirtyKb = deepDirtyKb,
+                dirtyLibs = deepDirtyLibs,
+                oemContext = oemCowContext,
+                bootTrusted = bootTrusted,
+                untrustedDirtyLibs = deepUntrustedDirtyLibs
+            )
             val effectiveDeepDirtyKb = if (deepBenignCowNote != null) 0 else deepDirtyKb
             val phdrHits = listOfNotNull(
                 deepRt["phdr_hits"]?.takeIf { it.isNotBlank() },
@@ -619,12 +654,13 @@ object Phase2Checker {
                 effectiveDeepDirtyKb > 0 -> {
                     // Conservative WARN (not ERROR) until calibrated across stock devices for zero false positives
                     penalty += 18
+                    val pathNote = if (deepUntrustedDirtyLibs.isNotBlank()) " · untrusted path/integrity: $deepUntrustedDirtyLibs" else ""
                     items.add(
                         CheckItem(
                             "Deep Lib & Path Audit",
                             CheckStatus.WARN,
                             "COW ${deepDirtyKb}kB",
-                            "All-lib smaps found Private_Dirty on $deepDirtyLibs (libs=$libsScanned, phdr=$phdrTotal, $deepTimingNote) — verify on stock device before calibrating."
+                            "All-lib smaps found Private_Dirty on $deepDirtyLibs (libs=$libsScanned, phdr=$phdrTotal, $deepTimingNote)$pathNote — verify on stock device before calibrating."
                         )
                     )
                 }
@@ -672,30 +708,108 @@ object Phase2Checker {
         "server_configurable_flags.so"
     )
 
-    private fun parseDirtyLibEntries(raw: String): List<Pair<String, Int>> =
+    // Core hook targets that must never be excused by the generic 4kB calibration.
+    private val SENSITIVE_COW_LIBS = setOf(
+        "libc.so",
+        "libart.so",
+        "libandroid_runtime.so",
+        "libnativehelper.so",
+        "app_process64",
+        "libdl.so",
+        "liblog.so",
+        "libkeystore2",
+        "libkeystore2.so",
+        "linker64"
+    )
+
+    private data class DirtyLibEntry(val path: String, val name: String, val kb: Int)
+
+    private fun parseDirtyLibEntries(raw: String): List<DirtyLibEntry> =
         raw.split(",").mapNotNull { token ->
             val t = token.trim().removePrefix("iso:").trim()
             if (t.isEmpty()) return@mapNotNull null
             val idx = t.lastIndexOf(':')
             if (idx <= 0) return@mapNotNull null
-            val name = t.substring(0, idx).substringAfterLast('/')
+            val path = t.substring(0, idx).trim()
+            val name = path.substringAfterLast('/')
             val kb = t.substring(idx + 1).removeSuffix("kB").toIntOrNull() ?: return@mapNotNull null
-            if (name.isBlank() || kb <= 0) null else name to kb
+            if (path.isBlank() || name.isBlank() || kb <= 0) null else DirtyLibEntry(path, name, kb)
         }
 
-    private fun benignOemCowReason(dirtyKb: Int, dirtyLibs: String): String? {
-        if (dirtyKb <= 0) return null
+    private fun isTrustedSystemLibPath(path: String): Boolean {
+        if (!path.startsWith("/") || path.contains(" (deleted)")) return false
+        return listOf("/system/", "/system_ext/", "/product/", "/vendor/", "/apex/")
+            .any { path.startsWith(it) }
+    }
+
+    private fun bootStateLooksStockLocked(kp: Map<String, String>): Boolean {
+        val vbs = kp["verified_boot_state"].orEmpty().lowercase()
+        val flash = kp["flash_locked"].orEmpty()
+        val vb = kp["vbmeta_state"].orEmpty().lowercase()
+        val selinux = kp["selinux"].orEmpty()
+        val secure = kp["secure"].orEmpty()
+        val debuggable = kp["debuggable"].orEmpty()
+        val tags = kp["build_tags"].orEmpty().lowercase()
+        if (kp["custom_rom_props"].orEmpty().isNotBlank()) return false
+        if (selinux == "0" || secure == "0" || debuggable == "1") return false
+        if (tags.contains("test-keys") || (tags.isNotBlank() && !tags.contains("release-keys"))) return false
+        if (Build.TYPE.isNotBlank() && Build.TYPE != "user") return false
+        // Unknown/blank is left as-is; only explicit unlocked/tampered states veto calibration.
+        if (vbs.isNotEmpty() && vbs != "green") return false
+        if (flash.isNotEmpty() && flash != "1") return false
+        if (vb.isNotEmpty() && vb != "locked") return false
+        return true
+    }
+
+    // OEM framework COW calibration is only valid on known retail OEM firmware
+    // (observed on Xiaomi/HyperOS, ColorOS and OriginOS builds), never on AOSP/Pixel
+    // or on a device whose own boot props say it is unlocked/custom.
+    private fun oemCowContext(kp: Map<String, String>, bootTrusted: Boolean): String? {
+        if (!bootTrusted) return null
+        val identity = "${Build.MANUFACTURER} ${Build.BRAND} ${Build.DISPLAY} ${kp["market_name"].orEmpty()}".lowercase()
+        val oemTokens = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "oneplus", "vivo", "iqoo")
+        return oemTokens.firstOrNull { tok ->
+            Regex("(^|[^a-z0-9])${Regex.escape(tok)}([^a-z0-9]|$)").containsMatchIn(identity)
+        }
+    }
+
+    private fun benignOemCowReason(
+        dirtyKb: Int,
+        dirtyLibs: String,
+        oemContext: String?,
+        bootTrusted: Boolean,
+        untrustedDirtyLibs: String
+    ): String? {
+        if (dirtyKb <= 0 || !bootTrusted) return null
+        if (untrustedDirtyLibs.isNotBlank()) return null
         val entries = parseDirtyLibEntries(dirtyLibs)
         if (entries.isEmpty()) return null
-        if (entries.all { it.first == "linker64" }) {
+        // Every dirty mapping must carry its real read-only system path. A renamed
+        // payload loaded from /data, /memfd or a bind-mounted file is never excused.
+        if (!entries.all { isTrustedSystemLibPath(it.path) }) return null
+        if (entries.all { it.name == "linker64" }) {
             return if (dirtyKb <= 4) "linker64 4kB COW ignored (OEM linker)" else null
         }
-        val allAllowed = entries.all { (name, kb) ->
-            (name == "linker64" && kb <= 4) ||
-                (name in ROUTINE_OEM_COW_LIBS && kb <= 32)
+        if (oemContext == null) return null
+        val allAllowed = entries.all { e ->
+            (e.name == "linker64" && e.kb <= 4) ||
+                (e.name in ROUTINE_OEM_COW_LIBS && e.kb <= 32)
         }
-        if (!allAllowed || dirtyKb > 64) return null
-        return "small OEM framework COW ignored ($dirtyKb kB: $dirtyLibs)"
+        if (allAllowed && dirtyKb <= 64) {
+            return "small OEM framework COW ignored ($dirtyKb kB: $dirtyLibs)"
+        }
+        // Generic calibration: a single 4 kB COW page on a non-core system library
+        // is routine OEM runtime/UI patching on stock firmware (e.g. HyperOS
+        // libhidlbase/libsqlite). Core hook targets, >4 kB per lib, and larger
+        // multi-library totals are still flagged.
+        val allSmallNonSensitive = entries.all { e ->
+            (e.name == "linker64" && e.kb <= 4) ||
+                (e.name !in SENSITIVE_COW_LIBS && e.kb <= 4)
+        }
+        if (allSmallNonSensitive && dirtyKb <= 16) {
+            return "small 4kB non-sensitive COW ignored ($dirtyKb kB: $dirtyLibs)"
+        }
+        return null
     }
 
     private data class IsolatedBundle(val mounts: String?, val maps: String?, val runtime: String?)

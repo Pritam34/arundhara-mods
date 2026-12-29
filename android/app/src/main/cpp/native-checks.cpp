@@ -12,6 +12,8 @@
 #include <sys/utsname.h>
 #include <sys/prctl.h>
 #include <sys/system_properties.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -243,6 +245,95 @@ std::string trim(const std::string& s) {
 
 void push_unique(std::vector<std::string>& v, const std::string& s) {
     if (std::find(v.begin(), v.end(), s) == v.end()) v.push_back(s);
+}
+
+bool starts_with_str(const std::string& s, const char* prefix) {
+    size_t n = std::strlen(prefix);
+    return s.size() >= n && s.compare(0, n, prefix) == 0;
+}
+
+// Only real read-only system/APEX paths are eligible for OEM COW calibration.
+// A substring check is not enough: /data/local/tmp/system/libui.so would match.
+bool is_trusted_system_lib_path(const std::string& path) {
+    if (path.empty() || path[0] != '/') return false;
+    if (path.find(" (deleted)") != std::string::npos) return false;
+    const char* prefixes[] = {
+        "/system/", "/system_ext/", "/product/", "/vendor/", "/apex/"
+    };
+    for (const char* p : prefixes) {
+        if (starts_with_str(path, p)) return true;
+    }
+    return false;
+}
+
+std::string mapping_basename(std::string path) {
+    const std::string deleted = " (deleted)";
+    if (path.size() > deleted.size() &&
+        path.compare(path.size() - deleted.size(), deleted.size(), deleted) == 0) {
+        path.resize(path.size() - deleted.size());
+    }
+    size_t slash = path.rfind('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+bool is_protected_lib_basename(const std::string& name) {
+    static const char* protected_libs[] = {
+        "libc.so", "libbinder.so", "libandroid_runtime.so", "libkeystore2.so",
+        "libkeystore2", "liblog.so", "libart.so", "linker64", "libnativehelper.so",
+        "libdl.so", "app_process64", "libutils.so", "libui.so", "libgui.so",
+        "server_configurable_flags.so", "libhidlbase.so", "libsqlite.so"
+    };
+    for (const char* p : protected_libs) {
+        if (name == p) return true;
+    }
+    return false;
+}
+
+// The mapped file must still be a regular file on the same filesystem as its
+// parent directory. This rejects a bind-mounted /system/lib64/libui.so that is
+// actually a crafted file on /data or tmpfs.
+bool path_file_integrity_ok(const std::string& path) {
+    if (!is_trusted_system_lib_path(path)) return false;
+    // Resolve legitimate symlinks (e.g. /system/lib64/libX.so -> /apex/.../libX.so)
+    // before checking that the real file and its real parent live on the same mount.
+    // A bind-mounted replacement from /data/tmpfs still resolves to the same path
+    // but fails the parent st_dev check.
+    char resolved_buf[PATH_MAX];
+    if (realpath(path.c_str(), resolved_buf) == nullptr) return false;
+    std::string resolved(resolved_buf);
+    if (!is_trusted_system_lib_path(resolved)) return false;
+    struct stat sf{}, sd{};
+    if (stat(resolved.c_str(), &sf) != 0) return false;
+    if (!S_ISREG(sf.st_mode)) return false;
+    size_t slash = resolved.rfind('/');
+    if (slash == std::string::npos || slash == 0) return false;
+    std::string dir = resolved.substr(0, slash);
+    if (stat(dir.c_str(), &sd) != 0) return false;
+    return sf.st_dev == sd.st_dev;
+}
+
+struct SmapsMapHeader {
+    std::string addr;
+    std::string perms;
+    std::string offset;
+    std::string dev;
+    std::string inode;
+    std::string path;
+};
+
+bool parse_smaps_map_header(const std::string& line, SmapsMapHeader& out) {
+    std::istringstream ls(line);
+    if (!(ls >> out.addr >> out.perms >> out.offset >> out.dev >> out.inode)) return false;
+    if (out.addr.find('-') == std::string::npos) return false;
+    if (out.perms.size() < 3) return false;
+    std::string rest;
+    std::getline(ls, rest);
+    out.path = trim(rest);
+    return true;
+}
+
+bool is_exec_perms(const std::string& perms) {
+    return perms.size() >= 3 && perms[2] == 'x';
 }
 
 // Check ARM64 prologue instructions for inline trampolines (Dobby / ShadowHook / And64InlineHook)
@@ -636,30 +727,70 @@ Java_com_arundharamods_detector_checks_NativeBridge_scanMounts(JNIEnv* env, jobj
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv* env, jobject) {
-    // 1. Scan /proc/self/smaps for unexpected Private_Dirty bytes on read-only executable libc/libbinder pages
+    // 1. Scan /proc/self/smaps for unexpected Private_Dirty bytes on executable system libraries.
+    //    Also catch executable .so mappings from untrusted/writable paths and "protected name"
+    //    libraries loaded from outside /system,/apex,etc. (name-spoofing bypass).
     std::string smaps = read_file_raw("/proc/self/smaps", 3 * 1024 * 1024);
     int dirty_exec_kb = 0;
     std::vector<std::string> dirty_libs;
+    std::vector<std::string> dirty_untrusted_libs;
+    std::vector<std::string> untrusted_exec_libs;
+    std::vector<std::string> masquerade_libs;
+
+    std::string self_lib_path;
+    Dl_info self_dl{};
+    if (dladdr(reinterpret_cast<void*>(&Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity), &self_dl) &&
+        self_dl.dli_fname) {
+        self_lib_path = self_dl.dli_fname;
+    }
+    struct stat self_st{};
+    bool self_st_ok = !self_lib_path.empty() && stat(self_lib_path.c_str(), &self_st) == 0;
+    auto is_self_native_lib = [&](const std::string& p) -> bool {
+        if (!self_lib_path.empty() && p == self_lib_path) return true;
+        if (self_st_ok) {
+            struct stat st{};
+            if (stat(p.c_str(), &st) == 0 && st.st_dev == self_st.st_dev && st.st_ino == self_st.st_ino) return true;
+        }
+        // Defensive fallback if dladdr ever reports a different path for our own lib.
+        std::string base = mapping_basename(p);
+        if (base == "libarundhara_native.so" &&
+            starts_with_str(p, "/data/app/") &&
+            p.find("/com.arundharamods.detector") != std::string::npos) return true;
+        return false;
+    };
+
     if (!smaps.empty()) {
         std::istringstream iss(smaps);
         std::string line;
         bool in_target_exec = false;
-        std::string cur_lib;
+        std::string cur_path;
+        bool cur_integrity_ok = false;
         while (std::getline(iss, line)) {
-            if (line.find('-') != std::string::npos && (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos || line.find(" r--p ") != std::string::npos)) {
+            SmapsMapHeader mh;
+            if (parse_smaps_map_header(line, mh)) {
                 in_target_exec = false;
-                if (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos) {
-                    const char* targets[] = {
-                        "/libc.so", "/libbinder.so", "/libandroid_runtime.so", "/libkeystore2", "/liblog.so",
-                        "/libart.so", "/linker64", "/libnativehelper.so", "/libdl.so",
-                        "/app_process64", "/libutils.so", "/libui.so", "/libgui.so"
-                    };
-                    for (const char* t : targets) {
-                        if (line.find(t) != std::string::npos) {
-                            in_target_exec = true;
-                            cur_lib = t + 1;
-                            break;
-                        }
+                cur_path.clear();
+                cur_integrity_ok = false;
+                if (!is_exec_perms(mh.perms)) continue;
+                const std::string& path = mh.path;
+                if (path.empty() || path[0] != '/') continue;
+                std::string base = mapping_basename(path);
+                if (is_self_native_lib(path)) continue;
+                bool trusted_path = is_trusted_system_lib_path(path);
+                bool protected_name = is_protected_lib_basename(base);
+                if (trusted_path) {
+                    if (protected_name) {
+                        in_target_exec = true;
+                        cur_path = path;
+                        cur_integrity_ok = path_file_integrity_ok(path);
+                    }
+                } else {
+                    bool is_so = base.size() > 3 && base.compare(base.size() - 3, 3, ".so") == 0;
+                    if (protected_name) {
+                        push_unique(masquerade_libs, path);
+                        push_unique(untrusted_exec_libs, path);
+                    } else if (is_so) {
+                        push_unique(untrusted_exec_libs, path);
                     }
                 }
             } else if (in_target_exec && line.rfind("Private_Dirty:", 0) == 0) {
@@ -667,7 +798,8 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
                 int kb = 0;
                 if (ps >> kb && kb > 0) {
                     dirty_exec_kb += kb;
-                    push_unique(dirty_libs, cur_lib + ":" + std::to_string(kb) + "kB");
+                    push_unique(dirty_libs, cur_path + ":" + std::to_string(kb) + "kB");
+                    if (!cur_integrity_ok) push_unique(dirty_untrusted_libs, cur_path);
                 }
             }
         }
@@ -742,17 +874,20 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeRuntimeIntegrity(JNIEnv
 
     std::string selinux_attr = trim(read_file_raw("/proc/self/attr/current", 128));
 
-    std::ostringstream dl, bt, fl;
-    for (size_t i = 0; i < dirty_libs.size(); ++i) { if (i > 0) dl << ","; dl << dirty_libs[i]; }
-    for (size_t i = 0; i < bad_threads.size(); ++i) { if (i > 0) bt << ","; bt << bad_threads[i]; }
-    for (size_t i = 0; i < fd_leaks.size(); ++i) { if (i > 0) fl << ","; fl << fd_leaks[i]; }
-
+    auto join_list = [](const std::vector<std::string>& v) {
+        std::ostringstream s;
+        for (size_t i = 0; i < v.size(); ++i) { if (i > 0) s << ","; s << v[i]; }
+        return s.str();
+    };
     std::ostringstream out;
     out << "smaps_readable=" << (!smaps.empty() ? "1" : "0")
         << "\ndirty_exec_kb=" << dirty_exec_kb
-        << "\ndirty_libs=" << dl.str()
-        << "\nbad_threads=" << bt.str()
-        << "\nfd_leaks=" << fl.str()
+        << "\ndirty_libs=" << join_list(dirty_libs)
+        << "\ndirty_untrusted_libs=" << join_list(dirty_untrusted_libs)
+        << "\nuntrusted_exec_libs=" << join_list(untrusted_exec_libs)
+        << "\nmasquerade_libs=" << join_list(masquerade_libs)
+        << "\nbad_threads=" << join_list(bad_threads)
+        << "\nfd_leaks=" << join_list(fd_leaks)
         << "\nselinux_attr=" << selinux_attr
         << "\ntracer_pid=" << tracer_pid
         << "\nseccomp=" << seccomp;
@@ -1014,43 +1149,42 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeFullSystemProps(JNIEnv*
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arundharamods_detector_checks_NativeBridge_probeDeepRuntimeAndLibs(JNIEnv* env, jobject) {
-    // 1. Full ALL-library /proc/self/smaps executable Private_Dirty audit
+    // 1. Full ALL-library /proc/self/smaps executable Private_Dirty audit (path-validated)
     std::string smaps = read_file_raw("/proc/self/smaps", 6 * 1024 * 1024);
     int libs_scanned = 0;
     int dirty_exec_kb = 0;
     std::vector<std::string> dirty_libs;
+    std::vector<std::string> dirty_untrusted_libs;
     if (!smaps.empty()) {
         std::istringstream iss(smaps);
         std::string line;
         bool in_sys_exec = false;
-        std::string cur_name;
+        std::string cur_path;
+        bool cur_integrity_ok = false;
         while (std::getline(iss, line)) {
-            if (line.find('-') != std::string::npos &&
-                (line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos ||
-                 line.find(" r--p ") != std::string::npos || line.find(" rw-p ") != std::string::npos)) {
+            SmapsMapHeader mh;
+            if (parse_smaps_map_header(line, mh)) {
                 in_sys_exec = false;
-                if ((line.find(" r-xp ") != std::string::npos || line.find(" rwxp ") != std::string::npos) &&
-                    line.find(".so") != std::string::npos) {
-                    bool is_sys_lib = (line.find("/system/") != std::string::npos) ||
-                                      (line.find("/system_ext/") != std::string::npos) ||
-                                      (line.find("/vendor/") != std::string::npos) ||
-                                      (line.find("/product/") != std::string::npos) ||
-                                      (line.find("/apex/") != std::string::npos);
-                    if (is_sys_lib) {
-                        in_sys_exec = true;
-                        libs_scanned++;
-                        size_t slash = line.rfind('/');
-                        cur_name = (slash != std::string::npos) ? line.substr(slash + 1) : line;
-                    }
-                }
+                cur_path.clear();
+                cur_integrity_ok = false;
+                if (!is_exec_perms(mh.perms)) continue;
+                const std::string& path = mh.path;
+                if (!is_trusted_system_lib_path(path)) continue;
+                std::string base = mapping_basename(path);
+                if (base.size() <= 3 || base.compare(base.size() - 3, 3, ".so") != 0) continue;
+                in_sys_exec = true;
+                libs_scanned++;
+                cur_path = path;
+                cur_integrity_ok = path_file_integrity_ok(path);
             } else if (in_sys_exec && line.rfind("Private_Dirty:", 0) == 0) {
                 std::istringstream ps(line.substr(14));
                 int kb = 0;
                 if (ps >> kb && kb > 0) {
                     dirty_exec_kb += kb;
                     if (dirty_libs.size() < 8) {
-                        push_unique(dirty_libs, cur_name + ":" + std::to_string(kb) + "kB");
+                        push_unique(dirty_libs, cur_path + ":" + std::to_string(kb) + "kB");
                     }
+                    if (!cur_integrity_ok) push_unique(dirty_untrusted_libs, cur_path);
                 }
             }
         }
@@ -1127,6 +1261,7 @@ Java_com_arundharamods_detector_checks_NativeBridge_probeDeepRuntimeAndLibs(JNIE
     out << "libs_scanned=" << libs_scanned
         << "\ndirty_exec_kb=" << dirty_exec_kb
         << "\ndirty_libs=" << join_v(dirty_libs)
+        << "\ndirty_untrusted_libs=" << join_v(dirty_untrusted_libs)
         << "\nphdr_total=" << pctx.total
         << "\nphdr_hits=" << join_v(pctx.hits)
         << "\ndeep_paths_checked=" << (sizeof(deep_paths) / sizeof(deep_paths[0]))

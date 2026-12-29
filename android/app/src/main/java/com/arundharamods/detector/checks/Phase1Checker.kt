@@ -180,25 +180,42 @@ object Phase1Checker {
             "com.coloros.safecenter",
             "com.redteamobile.roaming"
         )
+        val oemIdentity = "${Build.MANUFACTURER} ${Build.BRAND} ${Build.DISPLAY}".lowercase()
+        val isColorOsFamily = listOf("oppo", "realme", "oneplus").any { tok ->
+            Regex("(^|[^a-z0-9])${Regex.escape(tok)}([^a-z0-9]|$)").containsMatchIn(oemIdentity)
+        }
+        val trustedSystemPrefixes = listOf("/system/", "/system_ext/", "/product/", "/vendor/", "/apex/")
         val hiddenSystemCache = mutableMapOf<String, Boolean>()
         val oemHiddenSystemPkgs = mutableSetOf<String>()
         fun isBenignHiddenSystemPkg(pkg: String): Boolean {
             if (pkg.isBlank() || pkg in knownHiderNames) return false
-            if (pkg in knownOemHiddenStockPkgs) {
-                oemHiddenSystemPkgs.add(pkg)
-                return true
-            }
             return hiddenSystemCache.getOrPut(pkg) {
                 val la = runCatching {
                     context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
                 }.getOrNull()
                 val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
                     ?: runCatching { la?.getApplicationInfo(pkg, 0, Process.myUserHandle()) }.getOrNull()
-                val isSystem = ai != null && (ai.flags and (
-                    ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-                )) != 0
-                if (isSystem) oemHiddenSystemPkgs.add(pkg)
-                isSystem
+                if (ai != null) {
+                    val flags = ai.flags
+                    val hasSystemFlag = (flags and (
+                        ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                    )) != 0
+                    val isUpdatedSystem = (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                    val src = (ai.sourceDir ?: "").substringBefore('!')
+                    val pub = (ai.publicSourceDir ?: "").substringBefore('!')
+                    val pathTrusted = trustedSystemPrefixes.any { src.startsWith(it) || pub.startsWith(it) }
+                    // A user-installed app cannot become FLAG_SYSTEM without root; reject
+                    // renamed/user-installed masquerades that live under /data/app.
+                    val isSystem = hasSystemFlag && (pathTrusted || isUpdatedSystem)
+                    if (isSystem) oemHiddenSystemPkgs.add(pkg)
+                    isSystem
+                } else {
+                    // Completely hidden from PMS (the original ColorOS quirk): only fall
+                    // back to the hardcoded names on ColorOS-family firmware.
+                    val knownColorOemHidden = isColorOsFamily && pkg in knownOemHiddenStockPkgs
+                    if (knownColorOemHidden) oemHiddenSystemPkgs.add(pkg)
+                    knownColorOemHidden
+                }
             }
         }
 
