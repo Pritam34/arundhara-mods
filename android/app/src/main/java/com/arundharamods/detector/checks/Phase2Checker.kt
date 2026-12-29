@@ -217,12 +217,8 @@ object Phase2Checker {
                 rt["dirty_libs"]?.takeIf { it.isNotBlank() },
                 isoRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
             ).joinToString(",")
-            val dirtyLibEntries = dirtyLibs.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            val dirtyLibNames = dirtyLibEntries.map { e ->
-                e.removePrefix("iso:").substringBefore(":").substringAfterLast("/")
-            }
-            val benignLinkerCow = dirtyKb in 1..4 && dirtyLibEntries.isNotEmpty() && dirtyLibNames.all { it == "linker64" }
-            val effectiveDirtyKb = if (benignLinkerCow) 0 else dirtyKb
+            val benignCowNote = benignOemCowReason(dirtyKb, dirtyLibs)
+            val effectiveDirtyKb = if (benignCowNote != null) 0 else dirtyKb
             val badThreads = listOfNotNull(
                 rt["bad_threads"]?.takeIf { it.isNotBlank() },
                 isoRt["bad_threads"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
@@ -313,7 +309,7 @@ object Phase2Checker {
                                 "Memory, Hooks & Threads",
                                 CheckStatus.OK,
                                 "Clean",
-                                "No Zygisk/Vector/Frida tokens, dirty code pages, bad threads, fd leaks, or TracerPid (smaps=$smapsOk, anon_rx=$anonRx, del_so=$delSo, iso=${isoBundle != null})${if (benignLinkerCow) " · linker64 4kB COW ignored (OEM linker)" else ""}."
+                                "No Zygisk/Vector/Frida tokens, dirty code pages, bad threads, fd leaks, or TracerPid (smaps=$smapsOk, anon_rx=$anonRx, del_so=$delSo, iso=${isoBundle != null})${if (benignCowNote != null) " · $benignCowNote" else ""}."
                             )
                         )
                     }
@@ -588,6 +584,8 @@ object Phase2Checker {
                 deepRt["dirty_libs"]?.takeIf { it.isNotBlank() },
                 isoDeepRt["dirty_libs"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
             ).joinToString(",")
+            val deepBenignCowNote = benignOemCowReason(deepDirtyKb, deepDirtyLibs)
+            val effectiveDeepDirtyKb = if (deepBenignCowNote != null) 0 else deepDirtyKb
             val phdrHits = listOfNotNull(
                 deepRt["phdr_hits"]?.takeIf { it.isNotBlank() },
                 isoDeepRt["phdr_hits"]?.takeIf { it.isNotBlank() }?.let { "iso:$it" }
@@ -618,7 +616,7 @@ object Phase2Checker {
                         )
                     )
                 }
-                deepDirtyKb > 0 -> {
+                effectiveDeepDirtyKb > 0 -> {
                     // Conservative WARN (not ERROR) until calibrated across stock devices for zero false positives
                     penalty += 18
                     items.add(
@@ -642,12 +640,13 @@ object Phase2Checker {
                     )
                 }
                 else -> {
+                    val cowNote = if (deepBenignCowNote != null) " · $deepBenignCowNote" else ""
                     items.add(
                         CheckItem(
                             "Deep Lib & Path Audit",
                             CheckStatus.OK,
                             "$libsScanned Libs",
-                            "All-lib smaps, dl_iterate_phdr ($phdrTotal), $pathChecked paths & 12×200 timing clean · $deepTimingNote."
+                            "All-lib smaps, dl_iterate_phdr ($phdrTotal), $pathChecked paths & 12×200 timing clean · $deepTimingNote$cowNote."
                         )
                     )
                 }
@@ -659,6 +658,44 @@ object Phase2Checker {
             it.status == CheckStatus.ERROR || (it.status == CheckStatus.WARN && it.title.startsWith("Kernel"))
         }
         return PhaseResult(score = score, clean = clean, items = items)
+    }
+
+    // Small COW-private executable pages on routine OEM framework UI/IPC libraries are
+    // common on stock ROMs (e.g. HyperOS runtime/UI hooks) and are not enough on their
+    // own to call an inline root hook. Sensitive libs (libc/libart/libandroid_runtime/
+    // libnativehelper/app_process64) and larger COW modifications are still flagged.
+    private val ROUTINE_OEM_COW_LIBS = setOf(
+        "libui.so",
+        "libgui.so",
+        "libutils.so",
+        "libbinder.so",
+        "server_configurable_flags.so"
+    )
+
+    private fun parseDirtyLibEntries(raw: String): List<Pair<String, Int>> =
+        raw.split(",").mapNotNull { token ->
+            val t = token.trim().removePrefix("iso:").trim()
+            if (t.isEmpty()) return@mapNotNull null
+            val idx = t.lastIndexOf(':')
+            if (idx <= 0) return@mapNotNull null
+            val name = t.substring(0, idx).substringAfterLast('/')
+            val kb = t.substring(idx + 1).removeSuffix("kB").toIntOrNull() ?: return@mapNotNull null
+            if (name.isBlank() || kb <= 0) null else name to kb
+        }
+
+    private fun benignOemCowReason(dirtyKb: Int, dirtyLibs: String): String? {
+        if (dirtyKb <= 0) return null
+        val entries = parseDirtyLibEntries(dirtyLibs)
+        if (entries.isEmpty()) return null
+        if (entries.all { it.first == "linker64" }) {
+            return if (dirtyKb <= 4) "linker64 4kB COW ignored (OEM linker)" else null
+        }
+        val allAllowed = entries.all { (name, kb) ->
+            (name == "linker64" && kb <= 4) ||
+                (name in ROUTINE_OEM_COW_LIBS && kb <= 32)
+        }
+        if (!allAllowed || dirtyKb > 64) return null
+        return "small OEM framework COW ignored ($dirtyKb kB: $dirtyLibs)"
     }
 
     private data class IsolatedBundle(val mounts: String?, val maps: String?, val runtime: String?)
